@@ -1,14 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
 import { initHeroCanvas } from './webgl/heroCanvas';
 import { initSpecsCanvas } from './webgl/specsCanvas';
 import {
-  CAR_PRESETS,
   GlobalAssumptions,
-  POWERTRAIN_META,
-  POWERTRAIN_ORDER,
   PowertrainId,
   calculateTco,
   createSlotFromPreset,
@@ -31,6 +28,10 @@ import {
 import { CarSketch } from './components/CarSketch';
 import { ComparisonStudio } from './components/ComparisonStudio';
 import { MethodologySection } from './components/MethodologySection';
+import {
+  QuickCalculator,
+  type QuickComparison,
+} from './components/QuickCalculator';
 
 import showcaseGasolineImg from './assets/images/showcase_gasoline_fixed_1794565586901.jpg';
 import showcaseDieselImg from './assets/images/showcase_diesel_1794557659134.jpg';
@@ -114,8 +115,8 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<string>('');
   const [isScrolled, setIsScrolled] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
-  const [heroPowertrain, setHeroPowertrain] =
-    useState<PowertrainId>('electric');
+  const [quickComparison, setQuickComparison] =
+    useState<QuickComparison | null>(null);
   const [activeStage, setActiveStage] = useState<number>(0);
   const [splitPct, setSplitPct] = useState<number>(50);
   const [splitAnimate, setSplitAnimate] = useState<boolean>(false);
@@ -161,7 +162,6 @@ export default function App() {
   const specsCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const heroStageRef = useRef<HTMLDivElement | null>(null);
   const tiltWrapRef = useRef<HTMLDivElement | null>(null);
-  const shadowRef = useRef<HTMLDivElement | null>(null);
   const showcaseRef = useRef<HTMLElement | null>(null);
   const frameRefs = useRef<(HTMLElement | null)[]>([]);
   const captionRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -170,46 +170,7 @@ export default function App() {
   const isDraggingRef = useRef<boolean>(false);
   const stageIdxRef = useRef<number>(0);
   const showcaseTouchRef = useRef<{ x: number; y: number } | null>(null);
-  const heroSwatchesRef = useRef<HTMLDivElement | null>(null);
-  const swatchBtnRefs = useRef<Partial<Record<PowertrainId, HTMLButtonElement | null>>>({});
-  const [swatchSliderStyle, setSwatchSliderStyle] = useState<{
-    transform: string;
-    width: string;
-    height: string;
-    opacity: number;
-  }>({
-    transform: 'translate3d(0px, 0px, 0)',
-    width: '0px',
-    height: '0px',
-    opacity: 0,
-  });
-
   const t = TRANSLATIONS[lang];
-
-  useLayoutEffect(() => {
-    const updateSlider = () => {
-      const container = heroSwatchesRef.current;
-      const btn = swatchBtnRefs.current[heroPowertrain];
-      if (!container || !btn) return;
-      setSwatchSliderStyle({
-        transform: `translate3d(${btn.offsetLeft}px, ${btn.offsetTop}px, 0)`,
-        width: `${btn.offsetWidth}px`,
-        height: `${btn.offsetHeight}px`,
-        opacity: 1,
-      });
-    };
-    updateSlider();
-    const ro =
-      typeof ResizeObserver !== 'undefined' && heroSwatchesRef.current
-        ? new ResizeObserver(updateSlider)
-        : null;
-    if (ro && heroSwatchesRef.current) {
-      ro.observe(heroSwatchesRef.current);
-    }
-    return () => {
-      ro?.disconnect();
-    };
-  }, [heroPowertrain, lang, pageView]);
 
   useEffect(() => {
     let cancelled = false;
@@ -435,7 +396,6 @@ export default function App() {
         // Ensure mobile has zero lingering inline transforms from hero tilt or GSAP showcase
         if (!isDesktop || !isFinePointer || prefersReduced) {
           if (tiltWrapRef.current) tiltWrapRef.current.style.transform = '';
-          if (shadowRef.current) shadowRef.current.style.transform = '';
         }
 
         if (isDesktop && isFinePointer && !prefersReduced) {
@@ -463,9 +423,6 @@ export default function App() {
               curRotY += velY;
               if (tiltWrapRef.current) {
                 tiltWrapRef.current.style.transform = `rotateX(${curRotX.toFixed(2)}deg) rotateY(${curRotY.toFixed(2)}deg)`;
-              }
-              if (shadowRef.current) {
-                shadowRef.current.style.transform = `translateX(${(-curRotY * 1.4).toFixed(1)}px) scale(${1 - Math.abs(curRotX) * 0.01})`;
               }
             };
             gsap.ticker.add(tiltTicker);
@@ -565,23 +522,31 @@ export default function App() {
 
             tl.set({}, {}, 4.25);
           }
+        }
 
-          if (bentoGridRef.current) {
-            gsap.from('.reveal-tile', {
+        if (!prefersReduced) {
+          const reveal = (targets: string, trigger: Element | null) => {
+            if (!trigger) return;
+            gsap.from(targets, {
               y: 28,
-              scale: 0.96,
               opacity: 0,
               duration: 0.65,
               stagger: 0.08,
               ease: 'power3.out',
               clearProps: 'transform,opacity',
-              scrollTrigger: {
-                trigger: bentoGridRef.current,
-                start: 'top 82%',
-                once: true,
-              },
+              scrollTrigger: { trigger, start: 'top 85%', once: true },
             });
-          }
+          };
+          reveal('.reveal-tile', bentoGridRef.current);
+          reveal(
+            '.sketch-selector-grid .sketch-card',
+            document.querySelector('.sketch-selector-grid')
+          );
+          reveal(
+            '.methodology-card',
+            document.querySelector('.methodology-grid')
+          );
+          reveal('.guide-card', document.querySelector('.guides-grid'));
         }
 
         return () => {
@@ -598,7 +563,6 @@ export default function App() {
           heroStage?.removeEventListener('pointermove', onHeroMove);
           heroStage?.removeEventListener('pointerleave', onHeroLeave);
           if (tiltWrapRef.current) tiltWrapRef.current.style.transform = '';
-          if (shadowRef.current) shadowRef.current.style.transform = '';
         };
       }
     );
@@ -650,7 +614,7 @@ export default function App() {
 
   const returnToHome = () => {
     setMobileMenuOpen(false);
-    const targetUrl = `${SEO_PRESETS[activePresetId].paths[lang]}#hero`;
+    const targetUrl = `${SEO_PRESETS[activePresetId].paths[lang]}${window.location.search}#hero`;
     window.history.replaceState(null, '', targetUrl);
     setPageView('home');
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -662,7 +626,11 @@ export default function App() {
     const nextPath = SEO_PRESETS[activePresetId].paths[nextLang];
     const hash = window.location.hash || '';
     if (window.location.pathname !== nextPath) {
-      window.history.pushState(null, '', `${nextPath}${hash}`);
+      window.history.pushState(
+        null,
+        '',
+        `${nextPath}${window.location.search}${hash}`
+      );
     }
   };
 
@@ -805,14 +773,6 @@ export default function App() {
   };
   const syncedBlendedElec = getBlendedElectricityPrice(syncedAssumptions);
 
-  const heroMeta = POWERTRAIN_META[heroPowertrain];
-  const heroText = t.powertrains[heroPowertrain];
-  const heroPreset = CAR_PRESETS[heroPowertrain].sedan;
-  const heroTco = calculateTco(
-    createSlotFromPreset('hero-preview', heroPowertrain, 'sedan', 5),
-    syncedAssumptions
-  );
-
   const sliderGasTco = calculateTco(
     createSlotFromPreset('slider-gas', 'gasoline', 'sedan', 5),
     { ...syncedAssumptions, comparisonMode: 'energy' }
@@ -828,7 +788,6 @@ export default function App() {
   );
 
   const isDark = theme === 'dark';
-  const heroAccent = isDark ? heroMeta.darkColor : heroMeta.color;
 
   const activeLegalDoc =
     pageView === 'privacy'
@@ -1104,7 +1063,7 @@ export default function App() {
       </header>
 
       {activeLegalDoc ? (
-        <main id="main-content" className="privacy-main">
+        <main key="legal" id="main-content" className="privacy-main">
           <section className="privacy-section" aria-labelledby="legal-heading">
             <div className="container">
               <div className="privacy-top-bar">
@@ -1136,15 +1095,15 @@ export default function App() {
           </section>
         </main>
       ) : (
-        <main id="main-content">
-        {/* SECTION 1: Asymmetric Split Hero with 3D-Tilting Car Sketch Stage */}
-        <section id="hero" className="hero">
-          <canvas
-            ref={heroCanvasRef}
-            id="hero-gl-canvas"
-            className="hero-canvas"
-            aria-hidden="true"
-          />
+        <main key="home" id="main-content">
+          {/* SECTION 1: Hero with the three-question quick calculator */}
+          <section id="hero" className="hero">
+            <canvas
+              ref={heroCanvasRef}
+              id="hero-gl-canvas"
+              className="hero-canvas"
+              aria-hidden="true"
+            />
 
           <div className="container hero-grid">
             <div className="hero-copy">
@@ -1152,534 +1111,448 @@ export default function App() {
               <h1 className="hero-title">{t.hero.title}</h1>
               <p className="hero-sub">{t.hero.sub}</p>
 
-              <div className="hero-actions">
-                <a href="#compare" className="btn btn-primary">
-                  {t.hero.primaryCta}
-                </a>
-                <a href="#showcase" className="btn btn-ghost">
-                  {t.hero.secondaryCta}
-                  <svg
-                    width="17"
-                    height="17"
-                    viewBox="0 0 256 256"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <line
-                      x1="64"
-                      y1="64"
-                      x2="192"
-                      y2="192"
-                      stroke="currentColor"
-                      strokeWidth="20"
-                      strokeLinecap="round"
-                    />
-                    <polyline
-                      points="88 192 192 192 192 88"
-                      stroke="currentColor"
-                      strokeWidth="20"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </a>
-              </div>
-            </div>
-
-            <div className="hero-stage" ref={heroStageRef} id="hero-stage">
-              <div
-                className="sketch-tilt-wrap"
-                ref={tiltWrapRef}
-                id="sketch-tilt-wrap"
-              >
-                <div className="hero-sketch-card">
-                  <div className="hero-sketch-head">
-                    <span className="hero-sketch-name">{heroText.label}</span>
-                    <span
-                      className="hero-sketch-rate tabular-nums"
-                      style={{ color: heroAccent }}
+                <div className="hero-actions">
+                  <a href="#compare" className="btn btn-primary">
+                    {t.hero.primaryCta}
+                  </a>
+                  <a href="#showcase" className="btn btn-ghost">
+                    {t.hero.secondaryCta}
+                    <svg
+                      width="17"
+                      height="17"
+                      viewBox="0 0 256 256"
+                      fill="none"
+                      aria-hidden="true"
                     >
-                      {heroPowertrain === 'hybrid'
-                        ? t.studio.hybridShortCardNote(
-                            String(heroPreset.hybridWeightedFuel ?? 1.6),
-                            heroPreset.hybridElectricRangeKm ?? 65
-                          )
-                        : `${heroPreset.consumption} ${heroMeta.consumptionUnit}`}
-                    </span>
-                  </div>
-
-                  <div className="hero-sketch-viewport">
-                    <CarSketch
-                      powertrain={heroPowertrain}
-                      bodyClass="sedan"
-                      accentColor={heroAccent}
-                      className="hero-sketch-svg"
-                    />
-                  </div>
-
-                  <p className="hero-sketch-tagline">{heroText.tagline}</p>
-
-                  <div className="hero-sketch-metrics">
-                    <div className="hero-metric">
-                      <span className="hero-metric-val tabular-nums">
-                        {formatEur(heroTco.energyCostPer100Km, 2, t.locale)}
-                      </span>
-                      <span className="hero-metric-label">
-                        {t.hero.energyPer100}
-                      </span>
-                    </div>
-                    <div className="hero-metric">
-                      <span className="hero-metric-val tabular-nums">
-                        {formatEur(heroTco.annualEnergyCost, 0, t.locale)}
-                      </span>
-                      <span className="hero-metric-label">
-                        {t.hero.annualEnergy}
-                      </span>
-                    </div>
-                    <div className="hero-metric">
-                      <span className="hero-metric-val tabular-nums">
-                        {formatEur(heroTco.monthlyTco, 0, t.locale)}
-                      </span>
-                      <span className="hero-metric-label">
-                        {t.hero.monthlyTco5Yr}
-                      </span>
-                    </div>
-                  </div>
+                      <line
+                        x1="64"
+                        y1="64"
+                        x2="192"
+                        y2="192"
+                        stroke="currentColor"
+                        strokeWidth="20"
+                        strokeLinecap="round"
+                      />
+                      <polyline
+                        points="88 192 192 192 192 88"
+                        stroke="currentColor"
+                        strokeWidth="20"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </a>
                 </div>
               </div>
-              <div className="flask-shadow" ref={shadowRef} aria-hidden="true" />
 
-              <div
-                ref={heroSwatchesRef}
-                className="hero-swatches"
-                role="radiogroup"
-                aria-label={t.hero.swatchAriaLabel}
-              >
-                <span
-                  className="swatch-slider"
-                  aria-hidden="true"
-                  style={swatchSliderStyle}
+              <div className="hero-stage" ref={heroStageRef} id="hero-stage">
+                <QuickCalculator
+                  lang={lang}
+                  isDark={isDark}
+                  baseAssumptions={syncedAssumptions}
+                  sketchRef={tiltWrapRef}
+                  onFineTune={setQuickComparison}
                 />
-                {POWERTRAIN_ORDER.map((ptId) => {
-                  const meta = POWERTRAIN_META[ptId];
-                  const isActive = heroPowertrain === ptId;
-                  const dotColor = isDark ? meta.darkColor : meta.color;
-                  return (
-                    <button
-                      key={ptId}
-                      ref={(el) => {
-                        swatchBtnRefs.current[ptId] = el;
-                      }}
-                      type="button"
-                      role="radio"
-                      className={`swatch-btn${isActive ? ' is-active' : ''}`}
-                      aria-checked={isActive}
-                      onClick={() => setHeroPowertrain(ptId)}
-                    >
-                      <span
-                        className="swatch-dot"
-                        style={{ background: dotColor }}
-                      />
-                      <span className="swatch-label">
-                        {t.powertrains[ptId].shortLabel}
-                      </span>
-                    </button>
-                  );
-                })}
               </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        {/* SECTION 2: Pinned 4-Angle Scrolling Motion Picture Carousel (swipeable on mobile) */}
-        <section id="showcase" ref={showcaseRef} className="showcase-pin">
-          <div
-            className="showcase-viewport"
-            id="showcase-viewport"
-            onTouchStart={handleShowcaseTouchStart}
-            onTouchEnd={handleShowcaseTouchEnd}
-          >
-            <div className="showcase-frames" id="showcase-frames">
-              {SHOWCASE_MEDIA.map((stage, i) => (
-                <figure
-                  key={stage.id}
-                  ref={(el: HTMLElement | null) => {
-                    frameRefs.current[i] = el;
-                  }}
-                  className={`showcase-frame${activeStage === i ? ' is-active' : ''}`}
-                  data-index={i}
-                >
-                  {brokenImages[stage.id] ? (
-                    <div className="img-fallback-stage">
-                      <CarSketch
-                        powertrain={stage.id}
-                        bodyClass="sedan"
-                        className="fallback-sketch-svg"
+          {/* SECTION 2: Pinned 4-Angle Scrolling Motion Picture Carousel (swipeable on mobile) */}
+          <section id="showcase" ref={showcaseRef} className="showcase-pin">
+            <div
+              className="showcase-viewport"
+              id="showcase-viewport"
+              onTouchStart={handleShowcaseTouchStart}
+              onTouchEnd={handleShowcaseTouchEnd}
+            >
+              <div className="showcase-frames" id="showcase-frames">
+                {SHOWCASE_MEDIA.map((stage, i) => (
+                  <figure
+                    key={stage.id}
+                    ref={(el: HTMLElement | null) => {
+                      frameRefs.current[i] = el;
+                    }}
+                    className={`showcase-frame${activeStage === i ? ' is-active' : ''}`}
+                    data-index={i}
+                  >
+                    {brokenImages[stage.id] ? (
+                      <div className="img-fallback-stage">
+                        <CarSketch
+                          powertrain={stage.id}
+                          bodyClass="sedan"
+                          className="fallback-sketch-svg"
+                        />
+                      </div>
+                    ) : (
+                      <img
+                        src={stage.src}
+                        alt={stage.alt}
+                        referrerPolicy="no-referrer"
+                        onError={() => markBroken(stage.id)}
+                        className="showcase-img"
                       />
-                    </div>
+                    )}
+                  </figure>
+                ))}
+              </div>
+
+              <div className="showcase-hud">
+                <div className="showcase-caption-stack" id="showcase-caption">
+                  {SHOWCASE_MEDIA.map((stage, i) => {
+                    const copy = t.showcase.stages[stage.id];
+                    const isCurrent = activeStage === i;
+                    return (
+                      <div
+                        key={stage.id}
+                        ref={(el: HTMLDivElement | null) => {
+                          captionRefs.current[i] = el;
+                        }}
+                        className={`showcase-caption${isCurrent ? ' is-current' : ''}`}
+                        aria-hidden={!isCurrent}
+                      >
+                        <h2 className="caption-title">{copy.title}</h2>
+                        <ul className="caption-list">
+                          {copy.highlights.map((item, hIdx) => (
+                            <li key={hIdx} className="caption-list-item">
+                              {item}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="showcase-controls-bar">
+                  <button
+                    type="button"
+                    className="showcase-arrow-btn"
+                    aria-label={t.showcase.prevLabel}
+                    onClick={() => selectStage(activeStage - 1)}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="15 18 9 12 15 6" />
+                    </svg>
+                  </button>
+
+                  <div
+                    className="showcase-dots"
+                    role="tablist"
+                    aria-label={t.showcase.ariaLabel}
+                  >
+                    {SHOWCASE_MEDIA.map((stage, i) => (
+                      <button
+                        key={stage.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeStage === i}
+                        className={`stage-dot${activeStage === i ? ' is-active' : ''}`}
+                        aria-label={t.showcase.stages[stage.id].title}
+                        onClick={() => selectStage(i)}
+                      />
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="showcase-arrow-btn"
+                    aria-label={t.showcase.nextLabel}
+                    onClick={() => selectStage(activeStage + 1)}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="9 18 15 12 9 6" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 3: Interactive Combustion vs. Electric Energy Cost Slider */}
+          <section id="energy-split" className="thermal-section">
+            <div className="container thermal-grid">
+              <div
+                className="comparison-wrap"
+                ref={compWrapRef}
+                id="comparison-wrap"
+                onPointerDown={handleCompPointerDown}
+                onPointerMove={handleCompPointerMove}
+                onPointerUp={handleCompPointerUp}
+                onPointerCancel={handleCompPointerUp}
+              >
+                <div className="comparison-layer comparison-hot">
+                  {brokenImages.compCombustion ? (
+                    <div className="img-fallback-stage" />
                   ) : (
                     <img
-                      src={stage.src}
-                      alt={stage.alt}
+                      src={compareCombustionImg}
+                      alt="Fuel pump nozzle refueling a dark matte car at a station"
                       referrerPolicy="no-referrer"
-                      onError={() => markBroken(stage.id)}
-                      className="showcase-img"
+                      onError={() => markBroken('compCombustion')}
+                      className="comparison-img"
                     />
                   )}
-                </figure>
-              ))}
-            </div>
-
-            <div className="showcase-hud">
-              <div className="showcase-caption-stack" id="showcase-caption">
-                {SHOWCASE_MEDIA.map((stage, i) => {
-                  const copy = t.showcase.stages[stage.id];
-                  const isCurrent = activeStage === i;
-                  return (
-                    <div
-                      key={stage.id}
-                      ref={(el: HTMLDivElement | null) => {
-                        captionRefs.current[i] = el;
-                      }}
-                      className={`showcase-caption${isCurrent ? ' is-current' : ''}`}
-                      aria-hidden={!isCurrent}
-                    >
-                      <h2 className="caption-title">{copy.title}</h2>
-                      <ul className="caption-list">
-                        {copy.highlights.map((item, hIdx) => (
-                          <li key={hIdx} className="caption-list-item">
-                            {item}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="showcase-controls-bar">
-                <button
-                  type="button"
-                  className="showcase-arrow-btn"
-                  aria-label={t.showcase.prevLabel}
-                  onClick={() => selectStage(activeStage - 1)}
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <polyline points="15 18 9 12 15 6" />
-                  </svg>
-                </button>
+                  <span className="comp-label comp-label-right tabular-nums">
+                    {t.slider.gasLabel(
+                      formatEur(sliderGasTco.energyCostPer100Km, 2, t.locale)
+                    )}
+                  </span>
+                </div>
 
                 <div
-                  className="showcase-dots"
-                  role="tablist"
-                  aria-label={t.showcase.ariaLabel}
+                  className="comparison-layer comparison-cold"
+                  id="comparison-cold"
+                  style={{
+                    clipPath: `inset(0 ${100 - splitPct}% 0 0)`,
+                    transition: splitAnimate
+                      ? 'clip-path 380ms var(--ease-out)'
+                      : 'none',
+                  }}
                 >
-                  {SHOWCASE_MEDIA.map((stage, i) => (
-                    <button
-                      key={stage.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeStage === i}
-                      className={`stage-dot${activeStage === i ? ' is-active' : ''}`}
-                      aria-label={t.showcase.stages[stage.id].title}
-                      onClick={() => selectStage(i)}
+                  {brokenImages.compElectric ? (
+                    <div className="img-fallback-stage" />
+                  ) : (
+                    <img
+                      src={compareElectricImg}
+                      alt="Matte sage electric car plugged into an architectural home wallbox charger"
+                      referrerPolicy="no-referrer"
+                      onError={() => markBroken('compElectric')}
+                      className="comparison-img"
                     />
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  className="showcase-arrow-btn"
-                  aria-label={t.showcase.nextLabel}
-                  onClick={() => selectStage(activeStage + 1)}
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <polyline points="9 18 15 12 9 6" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* SECTION 3: Interactive Combustion vs. Electric Energy Cost Slider */}
-        <section id="energy-split" className="thermal-section">
-          <div className="container thermal-grid">
-            <div
-              className="comparison-wrap"
-              ref={compWrapRef}
-              id="comparison-wrap"
-              onPointerDown={handleCompPointerDown}
-              onPointerMove={handleCompPointerMove}
-              onPointerUp={handleCompPointerUp}
-              onPointerCancel={handleCompPointerUp}
-            >
-              <div className="comparison-layer comparison-hot">
-                {brokenImages.compCombustion ? (
-                  <div className="img-fallback-stage" />
-                ) : (
-                  <img
-                    src={compareCombustionImg}
-                    alt="Fuel pump nozzle refueling a dark matte car at a station"
-                    referrerPolicy="no-referrer"
-                    onError={() => markBroken('compCombustion')}
-                    className="comparison-img"
-                  />
-                )}
-                <span className="comp-label comp-label-right tabular-nums">
-                  {t.slider.gasLabel(
-                    formatEur(sliderGasTco.energyCostPer100Km, 2, t.locale)
                   )}
-                </span>
-              </div>
-
-              <div
-                className="comparison-layer comparison-cold"
-                id="comparison-cold"
-                style={{
-                  clipPath: `inset(0 ${100 - splitPct}% 0 0)`,
-                  transition: splitAnimate
-                    ? 'clip-path 380ms var(--ease-out)'
-                    : 'none',
-                }}
-              >
-                {brokenImages.compElectric ? (
-                  <div className="img-fallback-stage" />
-                ) : (
-                  <img
-                    src={compareElectricImg}
-                    alt="Matte sage electric car plugged into an architectural home wallbox charger"
-                    referrerPolicy="no-referrer"
-                    onError={() => markBroken('compElectric')}
-                    className="comparison-img"
-                  />
-                )}
-                <span className="comp-label comp-label-left tabular-nums">
-                  {t.slider.evLabel(
-                    formatEur(sliderEvTco.energyCostPer100Km, 2, t.locale)
-                  )}
-                </span>
-              </div>
-
-              <div
-                className={`comparison-handle${
-                  splitPct <= 2 || splitPct >= 98 ? ' is-edge' : ''
-                }`}
-                id="comparison-handle"
-                role="slider"
-                tabIndex={0}
-                aria-label={t.slider.ariaLabel}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(splitPct)}
-                style={{
-                  left: `clamp(22px, ${splitPct}%, calc(100% - 22px))`,
-                  transition: splitAnimate
-                    ? 'left 380ms var(--ease-out)'
-                    : 'none',
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowLeft') updateSplit(splitPct - 8, true);
-                  if (e.key === 'ArrowRight') updateSplit(splitPct + 8, true);
-                }}
-              >
-                <div className="handle-line" />
-                <div className="handle-knob">
-                  <svg
-                    width="19"
-                    height="19"
-                    viewBox="0 0 256 256"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <polyline
-                      points="176 144 208 176 176 208"
-                      stroke="currentColor"
-                      strokeWidth="20"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <line
-                      x1="48"
-                      y1="176"
-                      x2="208"
-                      y2="176"
-                      stroke="currentColor"
-                      strokeWidth="20"
-                      strokeLinecap="round"
-                    />
-                    <polyline
-                      points="80 112 48 80 80 48"
-                      stroke="currentColor"
-                      strokeWidth="20"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <line
-                      x1="208"
-                      y1="80"
-                      x2="48"
-                      y2="80"
-                      stroke="currentColor"
-                      strokeWidth="20"
-                      strokeLinecap="round"
-                    />
-                  </svg>
+                  <span className="comp-label comp-label-left tabular-nums">
+                    {t.slider.evLabel(
+                      formatEur(sliderEvTco.energyCostPer100Km, 2, t.locale)
+                    )}
+                  </span>
                 </div>
-              </div>
-            </div>
 
-            <div className="thermal-copy">
-              <h2 className="section-title">{t.slider.title}</h2>
-              <p className="section-sub">
-                {t.slider.sub(formatEur(sliderAnnualDiff, 0, t.locale))}
-              </p>
-
-              <div
-                className="segmented-control"
-                role="tablist"
-                aria-label={t.slider.tabListAria}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  className={`seg-btn${splitPct >= 98 ? ' is-active' : ''}`}
-                  aria-selected={splitPct >= 98}
-                  onClick={() => updateSplit(100, true)}
+                <div
+                  className={`comparison-handle${
+                    splitPct <= 2 || splitPct >= 98 ? ' is-edge' : ''
+                  }`}
+                  id="comparison-handle"
+                  role="slider"
+                  tabIndex={0}
+                  aria-label={t.slider.ariaLabel}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(splitPct)}
+                  style={{
+                    left: `clamp(22px, ${splitPct}%, calc(100% - 22px))`,
+                    transition: splitAnimate
+                      ? 'left 380ms var(--ease-out)'
+                      : 'none',
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowLeft') updateSplit(splitPct - 8, true);
+                    if (e.key === 'ArrowRight') updateSplit(splitPct + 8, true);
+                  }}
                 >
-                  {t.slider.wallboxTab}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className={`seg-btn${splitPct <= 2 ? ' is-active' : ''}`}
-                  aria-selected={splitPct <= 2}
-                  onClick={() => updateSplit(0, true)}
-                >
-                  {t.slider.pumpTab}
-                </button>
-              </div>
-
-              <div className="thermal-metrics">
-                <div className="metric-item">
-                  <span className="metric-value tabular-nums">
-                    {formatEur(sliderEvTco.energyCostPer100Km, 2, t.locale)}
-                  </span>
-                  <span className="metric-label">{t.slider.evMetricLabel}</span>
-                </div>
-                <div className="metric-item">
-                  <span className="metric-value tabular-nums">
-                    {formatEur(sliderGasTco.energyCostPer100Km, 2, t.locale)}
-                  </span>
-                  <span className="metric-label">
-                    {t.slider.gasMetricLabel}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* SECTION 4: Asymmetric 3-Tile Editorial Bento of TCO Cost Drivers */}
-        <section id="cost-drivers" className="bento-section">
-          <div className="container">
-            <div className="section-header-stack">
-              <h2 className="section-title">{t.bento.title}</h2>
-            </div>
-
-            <div className="bento-grid" ref={bentoGridRef}>
-              <article className="bento-tile bento-tall reveal-tile">
-                {!brokenImages.bentoCockpit && (
-                  <img
-                    src={bentoCockpitImg}
-                    alt="Minimalist car cockpit showing clean range instrumentation at twilight"
-                    referrerPolicy="no-referrer"
-                    onError={() => markBroken('bentoCockpit')}
-                    className="bento-img"
-                  />
-                )}
-                <div className="bento-footer">
-                  <h3 className="bento-title">{t.bento.tile1Title}</h3>
-                  <p className="bento-sub">{t.bento.tile1Sub}</p>
-                </div>
-              </article>
-
-              <article className="bento-tile bento-top reveal-tile">
-                {!brokenImages.bentoChassis && (
-                  <img
-                    src={bentoChassisImg}
-                    alt="Precision machined alloy wheel, ventilated brake rotor, and matte sage body panel"
-                    referrerPolicy="no-referrer"
-                    onError={() => markBroken('bentoChassis')}
-                    className="bento-img"
-                  />
-                )}
-                <div className="bento-footer">
-                  <h3 className="bento-title">{t.bento.tile2Title}</h3>
-                  <p className="bento-sub">{t.bento.tile2Sub}</p>
-                </div>
-              </article>
-
-              <article className="bento-tile bento-bottom reveal-tile">
-                <canvas
-                  ref={specsCanvasRef}
-                  id="specs-gl-canvas"
-                  className="specs-canvas"
-                  aria-hidden="true"
-                />
-                <div className="bento-footer bento-footer-specs">
-                  <div>
-                    <h3 className="bento-title">{t.bento.tile3Title}</h3>
-                    <p className="bento-sub">
-                      {t.bento.tile3Sub(
-                        formatEur(syncedAssumptions.gasolinePrice, 2, t.locale),
-                        formatEur(syncedBlendedElec, 2, t.locale)
-                      )}
-                    </p>
+                  <div className="handle-line" />
+                  <div className="handle-knob">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 256 256"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <polyline
+                        points="176 144 208 176 176 208"
+                        stroke="currentColor"
+                        strokeWidth="20"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <line
+                        x1="48"
+                        y1="176"
+                        x2="208"
+                        y2="176"
+                        stroke="currentColor"
+                        strokeWidth="20"
+                        strokeLinecap="round"
+                      />
+                      <polyline
+                        points="80 112 48 80 80 48"
+                        stroke="currentColor"
+                        strokeWidth="20"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <line
+                        x1="208"
+                        y1="80"
+                        x2="48"
+                        y2="80"
+                        stroke="currentColor"
+                        strokeWidth="20"
+                        strokeLinecap="round"
+                      />
+                    </svg>
                   </div>
-                  <span className="spec-meta">{t.bento.tile3Meta}</span>
                 </div>
-              </article>
+              </div>
+
+              <div className="thermal-copy">
+                <h2 className="section-title">{t.slider.title}</h2>
+                <p className="section-sub">
+                  {t.slider.sub(formatEur(sliderAnnualDiff, 0, t.locale))}
+                </p>
+
+                <div
+                  className="segmented-control"
+                  role="tablist"
+                  aria-label={t.slider.tabListAria}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    className={`seg-btn${splitPct >= 98 ? ' is-active' : ''}`}
+                    aria-selected={splitPct >= 98}
+                    onClick={() => updateSplit(100, true)}
+                  >
+                    {t.slider.wallboxTab}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    className={`seg-btn${splitPct <= 2 ? ' is-active' : ''}`}
+                    aria-selected={splitPct <= 2}
+                    onClick={() => updateSplit(0, true)}
+                  >
+                    {t.slider.pumpTab}
+                  </button>
+                </div>
+
+                <div className="thermal-metrics">
+                  <div className="metric-item">
+                    <span className="metric-value tabular-nums">
+                      {formatEur(sliderEvTco.energyCostPer100Km, 2, t.locale)}
+                    </span>
+                    <span className="metric-label">
+                      {t.slider.evMetricLabel}
+                    </span>
+                  </div>
+                  <div className="metric-item">
+                    <span className="metric-value tabular-nums">
+                      {formatEur(sliderGasTco.energyCostPer100Km, 2, t.locale)}
+                    </span>
+                    <span className="metric-label">
+                      {t.slider.gasMetricLabel}
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        {/* SECTION 5: Interactive 2-or-3 Car Energy & TCO Comparison Studio */}
-        <ComparisonStudio
-          isDark={isDark}
-          lang={lang}
-          fuelFeed={fuelFeed}
-          fuelFeedLoading={fuelFeedLoading}
-          activePresetId={activePresetId}
-        />
+          {/* SECTION 4: Asymmetric 3-Tile Editorial Bento of TCO Cost Drivers */}
+          <section id="cost-drivers" className="bento-section">
+            <div className="container">
+              <div className="section-header-stack">
+                <h2 className="section-title">{t.bento.title}</h2>
+              </div>
 
-        {/* SECTION 6: Methodology & Formula Transparency + Pre-Configured Comparison Guides */}
-        <MethodologySection
-          lang={lang}
-          activePresetId={activePresetId}
-          onSelectPreset={handleSelectPreset}
-        />
-      </main>
+              <div className="bento-grid" ref={bentoGridRef}>
+                <article className="bento-tile bento-tall reveal-tile">
+                  {!brokenImages.bentoCockpit && (
+                    <img
+                      src={bentoCockpitImg}
+                      alt="Minimalist car cockpit showing clean range instrumentation at twilight"
+                      referrerPolicy="no-referrer"
+                      onError={() => markBroken('bentoCockpit')}
+                      className="bento-img"
+                    />
+                  )}
+                  <div className="bento-footer">
+                    <h3 className="bento-title">{t.bento.tile1Title}</h3>
+                    <p className="bento-sub">{t.bento.tile1Sub}</p>
+                  </div>
+                </article>
+
+                <article className="bento-tile bento-top reveal-tile">
+                  {!brokenImages.bentoChassis && (
+                    <img
+                      src={bentoChassisImg}
+                      alt="Precision machined alloy wheel, ventilated brake rotor, and matte sage body panel"
+                      referrerPolicy="no-referrer"
+                      onError={() => markBroken('bentoChassis')}
+                      className="bento-img"
+                    />
+                  )}
+                  <div className="bento-footer">
+                    <h3 className="bento-title">{t.bento.tile2Title}</h3>
+                    <p className="bento-sub">{t.bento.tile2Sub}</p>
+                  </div>
+                </article>
+
+                <article className="bento-tile bento-bottom reveal-tile">
+                  <canvas
+                    ref={specsCanvasRef}
+                    id="specs-gl-canvas"
+                    className="specs-canvas"
+                    aria-hidden="true"
+                  />
+                  <div className="bento-footer bento-footer-specs">
+                    <div>
+                      <h3 className="bento-title">{t.bento.tile3Title}</h3>
+                      <p className="bento-sub">
+                        {t.bento.tile3Sub(
+                          formatEur(
+                            syncedAssumptions.gasolinePrice,
+                            2,
+                            t.locale
+                          ),
+                          formatEur(syncedBlendedElec, 2, t.locale)
+                        )}
+                      </p>
+                    </div>
+                    <span className="spec-meta">{t.bento.tile3Meta}</span>
+                  </div>
+                </article>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 5: Interactive 2-or-3 Car Energy & TCO Comparison Studio */}
+          <ComparisonStudio
+            isDark={isDark}
+            lang={lang}
+            fuelFeed={fuelFeed}
+            fuelFeedLoading={fuelFeedLoading}
+            activePresetId={activePresetId}
+            quickComparison={quickComparison}
+          />
+
+          {/* SECTION 6: Methodology & Formula Transparency + Pre-Configured Comparison Guides */}
+          <MethodologySection
+            lang={lang}
+            activePresetId={activePresetId}
+            onSelectPreset={handleSelectPreset}
+          />
+        </main>
       )}
 
       <footer className="site-footer">

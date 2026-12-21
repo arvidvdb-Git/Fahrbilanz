@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ACTIVE_SIM_MARKER_COLOR,
   BodyClassId,
@@ -31,11 +31,26 @@ import {
 } from '../data/cars';
 import { Language, TRANSLATIONS } from '../i18n/translations';
 import { SEO_PRESETS, type SeoPresetId } from '../data/seoRoutes';
+import {
+  type ComparisonState,
+  decodeComparison,
+  encodeComparison,
+} from '../data/shareState';
+import { LIVE_COPY } from '../i18n/liveCopy';
+import {
+  AnimatedNumber,
+  Collapse,
+  FoldToggle,
+  useWinnerBadgeMotion,
+} from '../motion/motion';
 import { LiveFuelFeed } from '../services/fuelPrices';
 import { CarSketch } from './CarSketch';
 import { ComparisonChart } from './ComparisonChart';
 import { EnergyMap2DChart } from './EnergyMap2DChart';
+import type { QuickComparison } from './QuickCalculator';
+import { SavingsLinks } from './SavingsLinks';
 import { SensitivityChart } from './SensitivityChart';
+import { ShareButton } from './ShareButton';
 
 interface ComparisonStudioProps {
   isDark: boolean;
@@ -43,6 +58,8 @@ interface ComparisonStudioProps {
   fuelFeed: LiveFuelFeed | null;
   fuelFeedLoading: boolean;
   activePresetId?: SeoPresetId;
+  /** Set when the visitor continues from the quick calculator in the hero. */
+  quickComparison?: QuickComparison | null;
 }
 
 interface NumericFieldProps {
@@ -212,12 +229,6 @@ function NumericField({
   );
 }
 
-const DEFAULT_SLOTS: CarSlotConfig[] = [
-  createSlotFromPreset('slot-1', 'gasoline', 'sedan', 1),
-  createSlotFromPreset('slot-2', 'hybrid', 'sedan', 1),
-  createSlotFromPreset('slot-3', 'electric', 'sedan', 1),
-];
-
 const LANG_DEFAULT_COUNTRY: Record<Language, string> = {
   en: 'EU',
   de: 'DE',
@@ -281,23 +292,92 @@ function buildPresetBundle(presetId: SeoPresetId) {
   };
 }
 
+function getPresetCountry(presetId: SeoPresetId, lang: Language): string {
+  return presetId !== 'home'
+    ? SEO_PRESETS[presetId].countryCode
+    : LANG_DEFAULT_COUNTRY[lang];
+}
+
+function buildPresetState(
+  presetId: SeoPresetId,
+  lang: Language
+): ComparisonState {
+  const bundle = buildPresetBundle(presetId);
+  return {
+    assumptions: bundle.assumptions,
+    slots: bundle.slots,
+    compareCount: bundle.spec.compareCount,
+    country: getPresetCountry(presetId, lang),
+    fuelEdited: false,
+  };
+}
+
+function readStateFromUrl(
+  presetId: SeoPresetId,
+  lang: Language
+): ComparisonState {
+  return decodeComparison(
+    window.location.search,
+    buildPresetState(presetId, lang)
+  );
+}
+
+function isCustomMix(a: GlobalAssumptions): boolean {
+  return a.homeAcShare + a.publicAcShare + a.publicDcShare !== 100;
+}
+
+type RateField = Exclude<
+  keyof ScenarioRates,
+  'hybridTripProfile' | 'tcoBySlot'
+>;
+
+/** Shares only make sense together, so they follow the base as one group. */
+const RATE_GROUPS: RateField[][] = [
+  ['gasolinePrice'],
+  ['dieselPrice'],
+  ['homeAcPrice'],
+  ['publicAcPrice'],
+  ['publicDcPrice'],
+  ['homeAcShare', 'publicAcShare', 'publicDcShare'],
+];
+
+/** Moves untouched simulator rates along with the base; edited ones stay put. */
+function followBaseRates(
+  rates: ScenarioRates,
+  prev: GlobalAssumptions,
+  next: GlobalAssumptions
+): ScenarioRates {
+  const result = { ...rates };
+  for (const group of RATE_GROUPS) {
+    if (group.every((field) => rates[field] === prev[field])) {
+      for (const field of group) result[field] = next[field];
+    }
+  }
+  return result;
+}
+
 export function ComparisonStudio({
   isDark,
   lang,
   fuelFeed,
   fuelFeedLoading,
   activePresetId = 'home',
+  quickComparison = null,
 }: ComparisonStudioProps) {
   const t = TRANSLATIONS[lang];
-  const initialBundle = buildPresetBundle(activePresetId);
-  const [compareCount, setCompareCount] = useState<2 | 3>(
-    initialBundle.spec.compareCount
-  );
-  const [slots, setSlots] = useState<CarSlotConfig[]>(initialBundle.slots);
+  const copy = LIVE_COPY[lang];
+  const [initial] = useState(() => readStateFromUrl(activePresetId, lang));
+  const [compareCount, setCompareCount] = useState<2 | 3>(initial.compareCount);
+  const [slots, setSlots] = useState<CarSlotConfig[]>(initial.slots);
   const [pendingPick, setPendingPick] = useState<PowertrainId[] | null>(null);
   const [mobileEditIdx, setMobileEditIdx] = useState<number>(0);
-  const [customMixMode, setCustomMixMode] = useState<boolean>(false);
-  const [simCustomMixMode, setSimCustomMixMode] = useState<boolean>(false);
+  const [customMixMode, setCustomMixMode] = useState<boolean>(() =>
+    isCustomMix(initial.assumptions)
+  );
+  const [showPriceDetails, setShowPriceDetails] = useState<boolean>(false);
+  const [showCarDetails, setShowCarDetails] = useState<boolean>(false);
+  const [simCustomMixMode, setSimCustomMixMode] =
+    useState<boolean>(customMixMode);
   const [simDialog, setSimDialog] = useState<'oil' | 'charging' | 'tco' | null>(
     null
   );
@@ -308,37 +388,32 @@ export function ComparisonStudio({
     'all' | '0-1' | '0-2' | '1-2'
   >('all');
   const [assumptions, setAssumptions] = useState<GlobalAssumptions>(
-    initialBundle.assumptions
+    initial.assumptions
   );
-  const [draftAssumptions, setDraftAssumptions] =
-    useState<GlobalAssumptions>(initialBundle.assumptions);
-  const initialSimRates: ScenarioRates = extractScenarioRates(
-    initialBundle.assumptions,
-    initialBundle.slots.slice(0, initialBundle.spec.compareCount)
+  const [simRates, setSimRates] = useState<ScenarioRates>(() =>
+    extractScenarioRates(
+      initial.assumptions,
+      initial.slots.slice(0, initial.compareCount)
+    )
   );
-  const [simRates, setSimRates] = useState<ScenarioRates>(initialSimRates);
-  const [draftSimRates, setDraftSimRates] =
-    useState<ScenarioRates>(initialSimRates);
   const [savedScenarios, setSavedScenarios] = useState<SavedScenario[]>([]);
   const scenarioCounterRef = useRef<number>(1);
   const [selectedCountry, setSelectedCountry] = useState<string>(
-    activePresetId !== 'home'
-      ? initialBundle.spec.countryCode
-      : LANG_DEFAULT_COUNTRY[lang]
+    initial.country
   );
-  const [fuelCustomEdited, setFuelCustomEdited] = useState<boolean>(false);
-  const userEditedFuelRef = useRef<boolean>(false);
-  const userSelectedCountryRef = useRef<boolean>(false);
-  const initialFeedSyncedRef = useRef<boolean>(false);
+  const [fuelCustomEdited, setFuelCustomEdited] = useState<boolean>(
+    initial.fuelEdited
+  );
+  const userSelectedCountryRef = useRef<boolean>(
+    initial.country !== getPresetCountry(activePresetId, lang)
+  );
   const appliedPresetRef = useRef<SeoPresetId>(activePresetId);
   const columnsRef = useRef<HTMLDivElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
   const mobileEditorRef = useRef<HTMLDivElement | null>(null);
   const simChartRef = useRef<HTMLDivElement | null>(null);
 
-  const defaultCountryForLang =
-    activePresetId !== 'home'
-      ? SEO_PRESETS[activePresetId].countryCode
-      : LANG_DEFAULT_COUNTRY[lang];
+  const defaultCountryForLang = getPresetCountry(activePresetId, lang);
 
   const resolveCountryInFeed = (feed: LiveFuelFeed, code: string) => {
     if (code === 'EU') return 'EU';
@@ -354,24 +429,6 @@ export function ComparisonStudio({
     };
   };
 
-  const hasPendingSettings =
-    draftAssumptions.annualKm !== assumptions.annualKm ||
-    draftAssumptions.years !== assumptions.years ||
-    draftAssumptions.gasolinePrice !== assumptions.gasolinePrice ||
-    draftAssumptions.dieselPrice !== assumptions.dieselPrice ||
-    draftAssumptions.homeAcPrice !== assumptions.homeAcPrice ||
-    draftAssumptions.publicAcPrice !== assumptions.publicAcPrice ||
-    draftAssumptions.publicDcPrice !== assumptions.publicDcPrice ||
-    draftAssumptions.homeAcShare !== assumptions.homeAcShare ||
-    draftAssumptions.publicAcShare !== assumptions.publicAcShare ||
-    draftAssumptions.publicDcShare !== assumptions.publicDcShare ||
-    draftAssumptions.monthlyChargingFee !== assumptions.monthlyChargingFee ||
-    draftAssumptions.wallboxCost !== assumptions.wallboxCost ||
-    draftAssumptions.rentWallboxElectric !== assumptions.rentWallboxElectric ||
-    draftAssumptions.rentWallboxHybrid !== assumptions.rentWallboxHybrid ||
-    draftAssumptions.buyWallboxElectric !== assumptions.buyWallboxElectric ||
-    draftAssumptions.buyWallboxHybrid !== assumptions.buyWallboxHybrid;
-
   useEffect(() => {
     if (!simDialog) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -381,159 +438,143 @@ export function ComparisonStudio({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [simDialog]);
 
-  useEffect(() => {
-    if (appliedPresetRef.current === activePresetId) return;
-    appliedPresetRef.current = activePresetId;
-
-    const next = buildPresetBundle(activePresetId);
+  const loadComparison = (next: ComparisonState) => {
+    const country = fuelFeed
+      ? resolveCountryInFeed(fuelFeed, next.country)
+      : next.country;
     let nextAssumptions = next.assumptions;
-    let nextCountry =
-      activePresetId !== 'home'
-        ? next.spec.countryCode
-        : LANG_DEFAULT_COUNTRY[lang];
-
-    if (fuelFeed) {
-      nextCountry = resolveCountryInFeed(fuelFeed, nextCountry);
-      const rates = getPricesForCountry(fuelFeed, nextCountry);
+    if (fuelFeed && !next.fuelEdited) {
+      const rates = getPricesForCountry(fuelFeed, country);
       nextAssumptions = {
         ...nextAssumptions,
         gasolinePrice: rates.gasoline,
         dieselPrice: rates.diesel,
       };
     }
+    const custom = isCustomMix(nextAssumptions);
 
-    const nextActive = next.slots.slice(0, next.spec.compareCount);
-    const nextRates = extractScenarioRates(nextAssumptions, nextActive);
-
-    userSelectedCountryRef.current = false;
-    userEditedFuelRef.current = false;
-    setFuelCustomEdited(false);
-    setSelectedCountry(nextCountry);
-    setCompareCount(next.spec.compareCount);
+    userSelectedCountryRef.current = country !== defaultCountryForLang;
+    setFuelCustomEdited(next.fuelEdited);
+    setSelectedCountry(country);
+    setCompareCount(next.compareCount);
     setSlots(next.slots);
     setPendingPick(null);
     setMobileEditIdx(0);
-    setCustomMixMode(false);
-    setSimCustomMixMode(false);
+    setCustomMixMode(custom);
+    setSimCustomMixMode(custom);
     setAssumptions(nextAssumptions);
-    setDraftAssumptions(nextAssumptions);
-    setSimRates(nextRates);
-    setDraftSimRates(nextRates);
+    setSimRates(
+      extractScenarioRates(
+        nextAssumptions,
+        next.slots.slice(0, next.compareCount)
+      )
+    );
     setSavedScenarios([]);
     setSensitivityScope('all');
+  };
+
+  useEffect(() => {
+    if (appliedPresetRef.current === activePresetId) return;
+    appliedPresetRef.current = activePresetId;
+    loadComparison(readStateFromUrl(activePresetId, lang));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePresetId]);
 
-  // Prefill Country Fuel Market & Gasoline/Diesel rates from active route or top-right language setting
+  // Continue from the quick calculator with its three cheapest powertrains
+  useEffect(() => {
+    if (!quickComparison) return;
+    const { powertrains, bodyClass, assumptions: quick } = quickComparison;
+    loadComparison({
+      assumptions: quick,
+      slots: powertrains
+        .slice(0, 3)
+        .map((pt, i) =>
+          createSlotFromPreset(`slot-${i + 1}`, pt, bodyClass, quick.years)
+        ),
+      compareCount: 3,
+      country: LANG_DEFAULT_COUNTRY[lang],
+      fuelEdited: false,
+    });
+    sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickComparison]);
+
+  // Prefill live fuel prices for the chosen country, or the page's default one
   useEffect(() => {
     if (!fuelFeed) return;
-    if (!userSelectedCountryRef.current) {
-      const targetCode = resolveCountryInFeed(fuelFeed, defaultCountryForLang);
-      setSelectedCountry(targetCode);
-      if (!userEditedFuelRef.current) {
-        const rates = getPricesForCountry(fuelFeed, targetCode);
-        setDraftAssumptions((prev) => ({
-          ...prev,
-          gasolinePrice: rates.gasoline,
-          dieselPrice: rates.diesel,
-        }));
-        if (!initialFeedSyncedRef.current || !hasPendingSettings) {
-          initialFeedSyncedRef.current = true;
-          setAssumptions((prev) => ({
-            ...prev,
-            gasolinePrice: rates.gasoline,
-            dieselPrice: rates.diesel,
-          }));
-          setSimRates((prev) => ({
-            ...prev,
-            gasolinePrice: rates.gasoline,
-            dieselPrice: rates.diesel,
-          }));
-          setDraftSimRates((prev) => ({
-            ...prev,
-            gasolinePrice: rates.gasoline,
-            dieselPrice: rates.diesel,
-          }));
-        }
-      }
-    }
+    const country = resolveCountryInFeed(
+      fuelFeed,
+      userSelectedCountryRef.current ? selectedCountry : defaultCountryForLang
+    );
+    setSelectedCountry(country);
+    if (fuelCustomEdited) return;
+    const rates = getPricesForCountry(fuelFeed, country);
+    setAssumptions((prev) => ({
+      ...prev,
+      gasolinePrice: rates.gasoline,
+      dieselPrice: rates.diesel,
+    }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fuelFeed, defaultCountryForLang]);
+
+  const previousAssumptionsRef = useRef(assumptions);
+  useLayoutEffect(() => {
+    const prev = previousAssumptionsRef.current;
+    previousAssumptionsRef.current = assumptions;
+    if (prev !== assumptions) {
+      setSimRates((rates) => followBaseRates(rates, prev, assumptions));
+    }
+  }, [assumptions]);
+
+  const shareQuery = encodeComparison(
+    {
+      assumptions,
+      slots,
+      compareCount,
+      country: selectedCountry,
+      fuelEdited: fuelCustomEdited,
+    },
+    buildPresetState(activePresetId, lang)
+  );
+
+  // Keep the address bar in step, so reloading or copying it restores the comparison
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const { pathname, search, hash } = window.location;
+      const nextSearch = shareQuery ? `?${shareQuery}` : '';
+      if (search !== nextSearch) {
+        window.history.replaceState(
+          null,
+          '',
+          `${pathname}${nextSearch}${hash}`
+        );
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [shareQuery]);
 
   const handleSelectCountry = (code: string) => {
     userSelectedCountryRef.current = code !== defaultCountryForLang;
     setSelectedCountry(code);
     if (!fuelFeed) return;
     const rates = getPricesForCountry(fuelFeed, code);
-    userEditedFuelRef.current = false;
     setFuelCustomEdited(false);
-    setDraftAssumptions((prev) => ({
+    setAssumptions((prev) => ({
       ...prev,
       gasolinePrice: rates.gasoline,
       dieselPrice: rates.diesel,
     }));
   };
 
-  const handleCalculate = () => {
-    const prevYears = assumptions.years;
-    const nextYears = draftAssumptions.years;
-    const nextSimRates = extractScenarioRates(draftAssumptions, activeCars);
-    setAssumptions(draftAssumptions);
-    setSimCustomMixMode(customMixMode);
-    setSimRates(nextSimRates);
-    setDraftSimRates(nextSimRates);
-    if (prevYears !== nextYears && savedScenarios.length > 0) {
-      setSavedScenarios((prev) =>
-        prev.map((sc) => {
-          if (!sc.rates.tcoBySlot) return sc;
-          const scaledMap: Record<string, { purchasePrice: number; resalePct: number }> = {};
-          for (const slot of slots) {
-            const ov = sc.rates.tcoBySlot[slot.slotId];
-            if (ov) {
-              scaledMap[slot.slotId] = {
-                purchasePrice: ov.purchasePrice,
-                resalePct: scaleResalePctForHorizon(
-                  slot.powertrain,
-                  slot.bodyClass,
-                  ov.resalePct,
-                  prevYears,
-                  nextYears
-                ),
-              };
-            }
-          }
-          return {
-            ...sc,
-            rates: { ...sc.rates, tcoBySlot: scaledMap },
-          };
-        })
-      );
-    }
-    requestAnimationFrame(() => {
-      columnsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
+  const scrollToResults = () => {
+    columnsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-
-  const handleSimCalculate = () => {
-    setSimRates(draftSimRates);
-    setSimDialog(null);
-    requestAnimationFrame(() => {
-      simChartRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  };
-
   const MAX_SAVED_SCENARIOS = 5;
 
   const handleSaveScenario = () => {
     const includeTcoScope = assumptions.comparisonMode !== 'energy';
-    setSimRates(draftSimRates);
     const existing = savedScenarios.find((s) =>
-      areScenarioRatesEqual(
-        s.rates,
-        draftSimRates,
-        sensitivityCars,
-        includeTcoScope
-      )
+      areScenarioRatesEqual(s.rates, simRates, sensitivityCars, includeTcoScope)
     );
     if (existing) {
       if (!existing.visible) {
@@ -564,9 +605,9 @@ export function ComparisonStudio({
       darkColor: paletteEntry.dark,
       visible: true,
       rates: {
-        ...draftSimRates,
-        tcoBySlot: draftSimRates.tcoBySlot
-          ? { ...draftSimRates.tcoBySlot }
+        ...simRates,
+        tcoBySlot: simRates.tcoBySlot
+          ? { ...simRates.tcoBySlot }
           : buildBaseTcoOverrides(activeCars),
       },
     };
@@ -587,7 +628,6 @@ export function ComparisonStudio({
         ? { ...scenario.rates.tcoBySlot }
         : buildBaseTcoOverrides(activeCars),
     };
-    setDraftSimRates(loaded);
     setSimRates(loaded);
     setSavedScenarios((prev) =>
       prev.map((s) => (s.id === scenario.id ? { ...s, visible: true } : s))
@@ -605,9 +645,7 @@ export function ComparisonStudio({
 
   const activeCars = slots.slice(0, compareCount);
   const effectiveEditIdx = mobileEditIdx >= compareCount ? 0 : mobileEditIdx;
-  const results = activeCars.map((car) =>
-    calculateTco(car, assumptions, draftAssumptions.years)
-  );
+  const results = activeCars.map((car) => calculateTco(car, assumptions));
 
   const sensitivityCars =
     compareCount === 2 || sensitivityScope === 'all'
@@ -621,19 +659,12 @@ export function ComparisonStudio({
   const isEnergyOnly = assumptions.comparisonMode === 'energy';
   const includeTcoScenario = !isEnergyOnly && sensitivityView === '1d';
 
-  const draftSimAssumptions: GlobalAssumptions = {
+  const simAssumptions: GlobalAssumptions = {
     ...assumptions,
-    ...draftSimRates,
+    ...simRates,
   };
-  const draftSimBlendedElecPrice =
-    getBlendedElectricityPrice(draftSimAssumptions);
+  const simBlendedElecPrice = getBlendedElectricityPrice(simAssumptions);
 
-  const hasPendingSim = !areScenarioRatesEqual(
-    draftSimRates,
-    simRates,
-    sensitivityCars,
-    includeTcoScenario
-  );
   const baseRates = extractScenarioRates(assumptions, activeCars);
   const hasActiveSimulation = !areScenarioRatesEqual(
     simRates,
@@ -641,17 +672,10 @@ export function ComparisonStudio({
     sensitivityCars,
     includeTcoScenario
   );
-  const isSimModified =
-    !areScenarioRatesEqual(
-      draftSimRates,
-      baseRates,
-      sensitivityCars,
-      includeTcoScenario
-    ) || hasActiveSimulation;
-  const draftMatchesSaved = savedScenarios.some((s) =>
+  const isSimSaved = savedScenarios.some((s) =>
     areScenarioRatesEqual(
       s.rates,
-      draftSimRates,
+      simRates,
       sensitivityCars,
       includeTcoScenario
     )
@@ -687,7 +711,6 @@ export function ComparisonStudio({
   });
 
   const blendedElecPrice = getBlendedElectricityPrice(assumptions);
-  const draftBlendedElecPrice = getBlendedElectricityPrice(draftAssumptions);
 
   const minActiveTotal = Math.min(...results.map((r) => r.activeTotal));
   const maxActiveTotal = Math.max(...results.map((r) => r.activeTotal), 1);
@@ -727,7 +750,7 @@ export function ComparisonStudio({
   ): CarSlotConfig => {
     const match = existingPool.find((c) => c.powertrain === pt);
     if (match) return { ...match, slotId };
-    return createSlotFromPreset(slotId, pt, fallbackBody, draftAssumptions.years);
+    return createSlotFromPreset(slotId, pt, fallbackBody, assumptions.years);
   };
 
   const handleSetCompareCount = (nextCount: 2 | 3) => {
@@ -749,7 +772,6 @@ export function ComparisonStudio({
         : prev.hybridTripProfile,
       tcoBySlot: nextMap,
     });
-    setDraftSimRates(applySync);
     setSimRates(applySync);
   };
 
@@ -815,7 +837,7 @@ export function ComparisonStudio({
         'slot-3',
         pt,
         activeCars[0].bodyClass,
-        draftAssumptions.years
+        assumptions.years
       );
       const nextSlots = [activeCars[0], activeCars[1], nextThird];
       setSlots(nextSlots);
@@ -829,7 +851,7 @@ export function ComparisonStudio({
           'slot-3',
           pt,
           slots[2].bodyClass,
-          draftAssumptions.years
+          assumptions.years
         ),
       ];
       setSlots(nextSlots);
@@ -850,19 +872,19 @@ export function ComparisonStudio({
         'slot-1',
         types[0],
         slots[0].bodyClass,
-        draftAssumptions.years
+        assumptions.years
       ),
       createSlotFromPreset(
         'slot-2',
         types[1],
         slots[1].bodyClass,
-        draftAssumptions.years
+        assumptions.years
       ),
       createSlotFromPreset(
         'slot-3',
         types[2] ?? 'electric',
         slots[2].bodyClass,
-        draftAssumptions.years
+        assumptions.years
       ),
     ];
     setSlots(nextSlots);
@@ -915,7 +937,6 @@ export function ComparisonStudio({
         },
       },
     });
-    setDraftSimRates(syncRates);
     setSimRates(syncRates);
   };
 
@@ -925,7 +946,7 @@ export function ComparisonStudio({
       target.slotId,
       nextPt,
       target.bodyClass,
-      draftAssumptions.years
+      assumptions.years
     );
     setSlots((prev) => prev.map((slot, i) => (i === idx ? nextSlot : slot)));
     syncSimSlotFromBase(nextSlot);
@@ -937,7 +958,7 @@ export function ComparisonStudio({
       target.slotId,
       target.powertrain,
       nextBody,
-      draftAssumptions.years
+      assumptions.years
     );
     setSlots((prev) => prev.map((slot, i) => (i === idx ? nextSlot : slot)));
     syncSimSlotFromBase(nextSlot);
@@ -1022,7 +1043,7 @@ export function ComparisonStudio({
       resalePct: getDefaultResalePct(
         target.powertrain,
         target.bodyClass,
-        draftAssumptions.years
+        assumptions.years
       ),
     };
     setSlots((prev) => prev.map((slot, i) => (i === idx ? resetSlot : slot)));
@@ -1030,20 +1051,39 @@ export function ComparisonStudio({
   };
 
   const handleHorizonChange = (nextYears: number) => {
-    const prevYears = draftAssumptions.years;
+    const prevYears = assumptions.years;
     if (prevYears === nextYears) return;
-    setDraftAssumptions((prev) => ({ ...prev, years: nextYears }));
-    setSlots((prevSlots) =>
-      prevSlots.map((slot) => ({
-        ...slot,
-        resalePct: scaleResalePctForHorizon(
-          slot.powertrain,
-          slot.bodyClass,
-          slot.resalePct,
-          prevYears,
-          nextYears
-        ),
-      }))
+    const scale = (slot: CarSlotConfig, resalePct: number) =>
+      scaleResalePctForHorizon(
+        slot.powertrain,
+        slot.bodyClass,
+        resalePct,
+        prevYears,
+        nextYears
+      );
+    const nextSlots = slots.map((slot) => ({
+      ...slot,
+      resalePct: scale(slot, slot.resalePct),
+    }));
+    const scaleRates = (rates: ScenarioRates): ScenarioRates => {
+      if (!rates.tcoBySlot) return rates;
+      const tcoBySlot = { ...rates.tcoBySlot };
+      for (const slot of slots) {
+        const override = tcoBySlot[slot.slotId];
+        if (override) {
+          tcoBySlot[slot.slotId] = {
+            ...override,
+            resalePct: scale(slot, override.resalePct),
+          };
+        }
+      }
+      return { ...rates, tcoBySlot };
+    };
+    setAssumptions((prev) => ({ ...prev, years: nextYears }));
+    setSlots(nextSlots);
+    setSimRates(scaleRates);
+    setSavedScenarios((prev) =>
+      prev.map((sc) => ({ ...sc, rates: scaleRates(sc.rates) }))
     );
   };
 
@@ -1053,14 +1093,14 @@ export function ComparisonStudio({
   ) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextVal)));
     if (customMixMode) {
-      setDraftAssumptions((prev) => ({
+      setAssumptions((prev) => ({
         ...prev,
         [key]: clamped,
       }));
       return;
     }
 
-    setDraftAssumptions((prev) => {
+    setAssumptions((prev) => {
       const otherKeys = (
         ['homeAcShare', 'publicAcShare', 'publicDcShare'] as const
       ).filter((k) => k !== key);
@@ -1088,7 +1128,7 @@ export function ComparisonStudio({
 
   const applyChargingMixPreset = (home: number, pubAc: number, pubDc: number) => {
     setCustomMixMode(false);
-    setDraftAssumptions((prev) => ({
+    setAssumptions((prev) => ({
       ...prev,
       homeAcShare: home,
       publicAcShare: pubAc,
@@ -1097,24 +1137,24 @@ export function ComparisonStudio({
   };
 
   const totalMixPct =
-    draftAssumptions.homeAcShare +
-    draftAssumptions.publicAcShare +
-    draftAssumptions.publicDcShare;
+    assumptions.homeAcShare +
+    assumptions.publicAcShare +
+    assumptions.publicDcShare;
   const isHomePreset =
     !customMixMode &&
-    draftAssumptions.homeAcShare === 80 &&
-    draftAssumptions.publicAcShare === 15 &&
-    draftAssumptions.publicDcShare === 5;
+    assumptions.homeAcShare === 80 &&
+    assumptions.publicAcShare === 15 &&
+    assumptions.publicDcShare === 5;
   const isMixedPreset =
     !customMixMode &&
-    draftAssumptions.homeAcShare === 50 &&
-    draftAssumptions.publicAcShare === 30 &&
-    draftAssumptions.publicDcShare === 20;
+    assumptions.homeAcShare === 50 &&
+    assumptions.publicAcShare === 30 &&
+    assumptions.publicDcShare === 20;
   const isPublicPreset =
     !customMixMode &&
-    draftAssumptions.homeAcShare === 0 &&
-    draftAssumptions.publicAcShare === 50 &&
-    draftAssumptions.publicDcShare === 50;
+    assumptions.homeAcShare === 0 &&
+    assumptions.publicAcShare === 50 &&
+    assumptions.publicDcShare === 50;
 
   const updateSimChargingShare = (
     key: 'homeAcShare' | 'publicAcShare' | 'publicDcShare',
@@ -1122,14 +1162,14 @@ export function ComparisonStudio({
   ) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextVal)));
     if (simCustomMixMode) {
-      setDraftSimRates((prev) => ({
+      setSimRates((prev) => ({
         ...prev,
         [key]: clamped,
       }));
       return;
     }
 
-    setDraftSimRates((prev) => {
+    setSimRates((prev) => {
       const otherKeys = (
         ['homeAcShare', 'publicAcShare', 'publicDcShare'] as const
       ).filter((k) => k !== key);
@@ -1161,7 +1201,7 @@ export function ComparisonStudio({
     pubDc: number
   ) => {
     setSimCustomMixMode(false);
-    setDraftSimRates((prev) => ({
+    setSimRates((prev) => ({
       ...prev,
       homeAcShare: home,
       publicAcShare: pubAc,
@@ -1170,29 +1210,28 @@ export function ComparisonStudio({
   };
 
   const simTotalMixPct =
-    draftSimRates.homeAcShare +
-    draftSimRates.publicAcShare +
-    draftSimRates.publicDcShare;
+    simRates.homeAcShare + simRates.publicAcShare + simRates.publicDcShare;
   const isSimHomePreset =
     !simCustomMixMode &&
-    draftSimRates.homeAcShare === 80 &&
-    draftSimRates.publicAcShare === 15 &&
-    draftSimRates.publicDcShare === 5;
+    simRates.homeAcShare === 80 &&
+    simRates.publicAcShare === 15 &&
+    simRates.publicDcShare === 5;
   const isSimMixedPreset =
     !simCustomMixMode &&
-    draftSimRates.homeAcShare === 50 &&
-    draftSimRates.publicAcShare === 30 &&
-    draftSimRates.publicDcShare === 20;
+    simRates.homeAcShare === 50 &&
+    simRates.publicAcShare === 30 &&
+    simRates.publicDcShare === 20;
   const isSimPublicPreset =
     !simCustomMixMode &&
-    draftSimRates.homeAcShare === 0 &&
-    draftSimRates.publicAcShare === 50 &&
-    draftSimRates.publicDcShare === 50;
+    simRates.homeAcShare === 0 &&
+    simRates.publicAcShare === 50 &&
+    simRates.publicDcShare === 50;
 
   const setComparisonMode = (mode: ComparisonMode) => {
-    setDraftAssumptions((prev) => ({ ...prev, comparisonMode: mode }));
     setAssumptions((prev) => ({ ...prev, comparisonMode: mode }));
   };
+
+  useWinnerBadgeMotion(columnsRef, bestCar.slotId);
 
   const bestMeta = POWERTRAIN_META[bestCar.powertrain];
   const bestAccent = isDark ? bestMeta.darkColor : bestMeta.color;
@@ -1201,7 +1240,7 @@ export function ComparisonStudio({
     activePresetId !== 'home' ? SEO_PRESETS[activePresetId].meta[lang] : null;
 
   return (
-    <section id="compare" className="compare-section">
+    <section id="compare" ref={sectionRef} className="compare-section">
       <div className="container">
         <div className="compare-header-row">
           <div>
@@ -1389,7 +1428,7 @@ export function ComparisonStudio({
                   {t.studio.annualDistance}
                 </label>
                 <span className="assumption-val tabular-nums">
-                  {draftAssumptions.annualKm.toLocaleString(t.locale)}{' '}
+                  {assumptions.annualKm.toLocaleString(t.locale)}{' '}
                   {t.studio.kmUnit}/{t.studio.yrUnit}
                 </span>
               </div>
@@ -1399,9 +1438,9 @@ export function ComparisonStudio({
                 min={5000}
                 max={40000}
                 step={1000}
-                value={draftAssumptions.annualKm}
+                value={assumptions.annualKm}
                 onChange={(e) =>
-                  setDraftAssumptions((prev) => ({
+                  setAssumptions((prev) => ({
                     ...prev,
                     annualKm: Number(e.target.value),
                   }))
@@ -1422,7 +1461,7 @@ export function ComparisonStudio({
                     key={yr}
                     type="button"
                     className={`horizon-btn${
-                      draftAssumptions.years === yr ? ' is-active' : ''
+                      assumptions.years === yr ? ' is-active' : ''
                     }`}
                     onClick={() => handleHorizonChange(yr)}
                   >
@@ -1441,11 +1480,10 @@ export function ComparisonStudio({
                 min={0.5}
                 max={4}
                 decimals={2}
-                value={draftAssumptions.gasolinePrice}
+                value={assumptions.gasolinePrice}
                 onValueChange={(nextVal) => {
-                  userEditedFuelRef.current = true;
                   setFuelCustomEdited(true);
-                  setDraftAssumptions((prev) => ({
+                  setAssumptions((prev) => ({
                     ...prev,
                     gasolinePrice: nextVal,
                   }));
@@ -1463,11 +1501,10 @@ export function ComparisonStudio({
                 min={0.5}
                 max={4}
                 decimals={2}
-                value={draftAssumptions.dieselPrice}
+                value={assumptions.dieselPrice}
                 onValueChange={(nextVal) => {
-                  userEditedFuelRef.current = true;
                   setFuelCustomEdited(true);
-                  setDraftAssumptions((prev) => ({
+                  setAssumptions((prev) => ({
                     ...prev,
                     dieselPrice: nextVal,
                   }));
@@ -1477,392 +1514,339 @@ export function ComparisonStudio({
             </div>
           </div>
 
-          {/* Regional Live Fuel Feed Country Pre-Fill & Attribution */}
-          <div className="fuel-feed-bar">
-            <div className="fuel-feed-left">
-              <label
-                htmlFor="fuel-country-select"
-                className="fuel-feed-label"
-              >
-                {t.studio.fuelMarketCountry}
-              </label>
-              {fuelFeed ? (
-                <select
-                  id="fuel-country-select"
-                  value={selectedCountry}
-                  onChange={(e) => handleSelectCountry(e.target.value)}
-                  className="country-select"
+          <FoldToggle
+            controls="price-details"
+            open={showPriceDetails}
+            label={copy.live.tunePrices}
+            summary={`${selectedCountry} · ${formatEur(blendedElecPrice, 2, t.locale)}/kWh · ${assumptions.homeAcShare}/${assumptions.publicAcShare}/${assumptions.publicDcShare}%`}
+            onToggle={() => setShowPriceDetails((v) => !v)}
+          />
+
+          <Collapse id="price-details" open={showPriceDetails}>
+            {/* Regional Live Fuel Feed Country Pre-Fill & Attribution */}
+            <div className="fuel-feed-bar">
+              <div className="fuel-feed-left">
+                <label
+                  htmlFor="fuel-country-select"
+                  className="fuel-feed-label"
                 >
-                  <option value="EU">
-                    {t.studio.euAverageOption}
-                    {defaultCountryForLang === 'EU'
-                      ? ` (${t.studio.autoTag})`
-                      : ''}
-                  </option>
-                  {fuelFeed.countries.map((c) => (
-                    <option key={c.countryCode} value={c.countryCode}>
-                      {c.countryName} ({c.countryCode})
-                      {c.countryCode === defaultCountryForLang
-                        ? ` · ${t.studio.autoTag}`
+                  {t.studio.fuelMarketCountry}
+                </label>
+                {fuelFeed ? (
+                  <select
+                    id="fuel-country-select"
+                    value={selectedCountry}
+                    onChange={(e) => handleSelectCountry(e.target.value)}
+                    className="country-select"
+                  >
+                    <option value="EU">
+                      {t.studio.euAverageOption}
+                      {defaultCountryForLang === 'EU'
+                        ? ` (${t.studio.autoTag})`
                         : ''}
                     </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="fuel-feed-meta">
-                  {fuelFeedLoading ? t.studio.loadingFeed : t.studio.feedOffline}
-                </span>
-              )}
-            </div>
-
-            <div className="fuel-feed-right">
-              {fuelFeed && (
-                <>
-                  <button
-                    type="button"
-                    disabled={!fuelCustomEdited}
-                    className={`reset-link sim-reset-btn${
-                      fuelCustomEdited ? '' : ' is-synced'
-                    }`}
-                    onClick={() => handleSelectCountry(selectedCountry)}
-                  >
-                    {t.studio.applyLiveRate}
-                  </button>
-                  {isCurrentCountryDailyLive && (
-                    <span className="fuel-live-badge">{t.studio.liveDailyTag}</span>
-                  )}
-                  <span className="fuel-feed-meta tabular-nums">
-                    {t.studio.liveSourcePrefix}
-                    {fuelFeed.bulletinDate ? ` · ${fuelFeed.bulletinDate}` : ''}
+                    {fuelFeed.countries.map((c) => (
+                      <option key={c.countryCode} value={c.countryCode}>
+                        {c.countryName} ({c.countryCode})
+                        {c.countryCode === defaultCountryForLang
+                          ? ` · ${t.studio.autoTag}`
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="fuel-feed-meta">
+                    {fuelFeedLoading
+                      ? t.studio.loadingFeed
+                      : t.studio.feedOffline}
                   </span>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* Split Electricity Tariffs + Charging Mix + Losses + Monthly Fee + Wallbox */}
-          <div className="assumptions-row-charging">
-            <div className="charging-rates-group">
-              <div className="charging-group-head">
-                <span className="charging-group-title">
-                  {t.studio.elecTariffsTitle}
-                </span>
-                <div className="charging-mix-presets">
-                  <div
-                    className="horizon-tabs charging-mix-tabs"
-                    role="group"
-                    aria-label={t.studio.elecTariffsTitle}
-                  >
-                    <button
-                      type="button"
-                      className={`horizon-btn${isHomePreset ? ' is-active' : ''}`}
-                      onClick={() => applyChargingMixPreset(80, 15, 5)}
-                    >
-                      {t.studio.mixHome}
-                    </button>
-                    <button
-                      type="button"
-                      className={`horizon-btn${isMixedPreset ? ' is-active' : ''}`}
-                      onClick={() => applyChargingMixPreset(50, 30, 20)}
-                    >
-                      {t.studio.mixMixed}
-                    </button>
-                    <button
-                      type="button"
-                      className={`horizon-btn${isPublicPreset ? ' is-active' : ''}`}
-                      onClick={() => applyChargingMixPreset(0, 50, 50)}
-                    >
-                      {t.studio.mixPublic}
-                    </button>
-                    <button
-                      type="button"
-                      className={`horizon-btn${customMixMode ? ' is-active' : ''}`}
-                      onClick={() => setCustomMixMode(true)}
-                    >
-                      {t.studio.mixCustom}
-                    </button>
-                  </div>
-                  <span
-                    className={`mix-total-note tabular-nums${
-                      customMixMode && totalMixPct !== 100
-                        ? ' is-error'
-                        : totalMixPct !== 100
-                          ? ' is-warn'
-                          : ''
-                    }`}
-                  >
-                    {t.studio.mixTotalNote(totalMixPct)}
-                  </span>
-                </div>
+                )}
               </div>
 
-              <div className="charging-tiers-grid">
-                <div className="charging-tier-box">
-                  <div className="tier-head">
-                    <label htmlFor="home-ac-price" className="tier-name">
-                      {t.studio.homeAcLabel}
-                    </label>
-                    <div className="tier-share-input-wrap tabular-nums">
-                      <NumericField
-                        min={0}
-                        max={100}
-                        decimals={0}
-                        value={draftAssumptions.homeAcShare}
-                        onValueChange={(nextVal) =>
-                          updateChargingShare('homeAcShare', nextVal)
-                        }
-                        ariaLabel={`${t.studio.homeAcLabel} ${t.studio.shareSuffix}`}
-                        className="tier-share-input tabular-nums"
-                      />
-                      <span>%</span>
-                    </div>
-                  </div>
-                  <div className="tier-controls">
-                    <NumericField
-                      id="home-ac-price"
-                      min={0.05}
-                      max={1.5}
-                      decimals={2}
-                      value={draftAssumptions.homeAcPrice}
-                      onValueChange={(nextVal) =>
-                        setDraftAssumptions((prev) => ({
-                          ...prev,
-                          homeAcPrice: nextVal,
-                        }))
-                      }
-                      ariaLabel={t.studio.homeAcLabel}
-                      className="num-input tabular-nums"
-                    />
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={customMixMode ? 1 : 5}
-                      value={draftAssumptions.homeAcShare}
-                      onChange={(e) =>
-                        updateChargingShare(
-                          'homeAcShare',
-                          Number(e.target.value)
-                        )
-                      }
-                      aria-label={`${t.studio.homeAcLabel} ${t.studio.shareSuffix}`}
-                      className="range-input tier-range"
-                    />
-                  </div>
-                </div>
-
-                <div className="charging-tier-box">
-                  <div className="tier-head">
-                    <label htmlFor="public-ac-price" className="tier-name">
-                      {t.studio.publicAcLabel}
-                    </label>
-                    <div className="tier-share-input-wrap tabular-nums">
-                      <NumericField
-                        min={0}
-                        max={100}
-                        decimals={0}
-                        value={draftAssumptions.publicAcShare}
-                        onValueChange={(nextVal) =>
-                          updateChargingShare('publicAcShare', nextVal)
-                        }
-                        ariaLabel={`${t.studio.publicAcLabel} ${t.studio.shareSuffix}`}
-                        className="tier-share-input tabular-nums"
-                      />
-                      <span>%</span>
-                    </div>
-                  </div>
-                  <div className="tier-controls">
-                    <NumericField
-                      id="public-ac-price"
-                      min={0.05}
-                      max={1.5}
-                      decimals={2}
-                      value={draftAssumptions.publicAcPrice}
-                      onValueChange={(nextVal) =>
-                        setDraftAssumptions((prev) => ({
-                          ...prev,
-                          publicAcPrice: nextVal,
-                        }))
-                      }
-                      ariaLabel={t.studio.publicAcLabel}
-                      className="num-input tabular-nums"
-                    />
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={customMixMode ? 1 : 5}
-                      value={draftAssumptions.publicAcShare}
-                      onChange={(e) =>
-                        updateChargingShare(
-                          'publicAcShare',
-                          Number(e.target.value)
-                        )
-                      }
-                      aria-label={`${t.studio.publicAcLabel} ${t.studio.shareSuffix}`}
-                      className="range-input tier-range"
-                    />
-                  </div>
-                </div>
-
-                <div className="charging-tier-box">
-                  <div className="tier-head">
-                    <label htmlFor="public-dc-price" className="tier-name">
-                      {t.studio.publicDcLabel}
-                    </label>
-                    <div className="tier-share-input-wrap tabular-nums">
-                      <NumericField
-                        min={0}
-                        max={100}
-                        decimals={0}
-                        value={draftAssumptions.publicDcShare}
-                        onValueChange={(nextVal) =>
-                          updateChargingShare('publicDcShare', nextVal)
-                        }
-                        ariaLabel={`${t.studio.publicDcLabel} ${t.studio.shareSuffix}`}
-                        className="tier-share-input tabular-nums"
-                      />
-                      <span>%</span>
-                    </div>
-                  </div>
-                  <div className="tier-controls">
-                    <NumericField
-                      id="public-dc-price"
-                      min={0.05}
-                      max={2.0}
-                      decimals={2}
-                      value={draftAssumptions.publicDcPrice}
-                      onValueChange={(nextVal) =>
-                        setDraftAssumptions((prev) => ({
-                          ...prev,
-                          publicDcPrice: nextVal,
-                        }))
-                      }
-                      ariaLabel={t.studio.publicDcLabel}
-                      className="num-input tabular-nums"
-                    />
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={customMixMode ? 1 : 5}
-                      value={draftAssumptions.publicDcShare}
-                      onChange={(e) =>
-                        updateChargingShare(
-                          'publicDcShare',
-                          Number(e.target.value)
-                        )
-                      }
-                      aria-label={`${t.studio.publicDcLabel} ${t.studio.shareSuffix}`}
-                      className="range-input tier-range"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="charging-extras-group">
-              <div className="charging-group-head">
-                <span className="charging-group-title">
-                  {t.studio.lossesFeesTitle}
-                </span>
-                <span className="blended-rate-note tabular-nums">
-                  {t.studio.avgPrefix}{' '}
-                  {formatEur(draftBlendedElecPrice, 3, t.locale)}
-                  /kWh
-                </span>
-              </div>
-
-              <div
-                className={`charging-extras-grid${
-                  isEnergyOnly ? ' is-energy-only' : ''
-                }`}
-              >
-                <div className="assumption-field">
-                  <label
-                    htmlFor="rent-wallbox-input"
-                    className="assumption-label"
-                  >
-                    {t.studio.fixedFeeLabel}
-                  </label>
-                  <NumericField
-                    id="rent-wallbox-input"
-                    min={0}
-                    max={100}
-                    decimals={0}
-                    value={draftAssumptions.monthlyChargingFee}
-                    onValueChange={(nextVal) =>
-                      setDraftAssumptions((prev) => ({
-                        ...prev,
-                        monthlyChargingFee: nextVal,
-                      }))
-                    }
-                    className="num-input tabular-nums"
-                  />
-                  <div
-                    className="wallbox-applies-row"
-                    role="group"
-                    aria-label={`${t.studio.fixedFeeLabel} — ${t.studio.appliesToLabel}`}
-                  >
-                    <span className="wallbox-applies-label">
-                      {t.studio.appliesToLabel}:
-                    </span>
-                    {hasElectric && (
-                      <label className="wallbox-check-label">
-                        <input
-                          type="checkbox"
-                          checked={draftAssumptions.rentWallboxElectric}
-                          onChange={(e) =>
-                            setDraftAssumptions((prev) => ({
-                              ...prev,
-                              rentWallboxElectric: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>{t.powertrains.electric.shortLabel}</span>
-                      </label>
-                    )}
-                    {hasActiveHybrid && (
-                      <label className="wallbox-check-label">
-                        <input
-                          type="checkbox"
-                          checked={draftAssumptions.rentWallboxHybrid}
-                          onChange={(e) =>
-                            setDraftAssumptions((prev) => ({
-                              ...prev,
-                              rentWallboxHybrid: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>{t.powertrains.hybrid.shortLabel}</span>
-                      </label>
-                    )}
-                    {!hasElectric && !hasActiveHybrid && (
-                      <span className="wallbox-none-note">
-                        {t.studio.noPlugInSelectedNote}
+              <div className="fuel-feed-right">
+                {fuelFeed && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!fuelCustomEdited}
+                      className={`reset-link sim-reset-btn${
+                        fuelCustomEdited ? '' : ' is-synced'
+                      }`}
+                      onClick={() => handleSelectCountry(selectedCountry)}
+                    >
+                      {t.studio.applyLiveRate}
+                    </button>
+                    {isCurrentCountryDailyLive && (
+                      <span className="fuel-live-badge">
+                        {t.studio.liveDailyTag}
                       </span>
                     )}
+                    <span className="fuel-feed-meta tabular-nums">
+                      {t.studio.liveSourcePrefix}
+                      {fuelFeed.bulletinDate
+                        ? ` · ${fuelFeed.bulletinDate}`
+                        : ''}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Split Electricity Tariffs + Charging Mix + Losses + Monthly Fee + Wallbox */}
+            <div className="assumptions-row-charging">
+              <div className="charging-rates-group">
+                <div className="charging-group-head">
+                  <span className="charging-group-title">
+                    {t.studio.elecTariffsTitle}
+                  </span>
+                  <div className="charging-mix-presets">
+                    <div
+                      className="horizon-tabs charging-mix-tabs"
+                      role="group"
+                      aria-label={t.studio.elecTariffsTitle}
+                    >
+                      <button
+                        type="button"
+                        className={`horizon-btn${isHomePreset ? ' is-active' : ''}`}
+                        onClick={() => applyChargingMixPreset(80, 15, 5)}
+                      >
+                        {t.studio.mixHome}
+                      </button>
+                      <button
+                        type="button"
+                        className={`horizon-btn${isMixedPreset ? ' is-active' : ''}`}
+                        onClick={() => applyChargingMixPreset(50, 30, 20)}
+                      >
+                        {t.studio.mixMixed}
+                      </button>
+                      <button
+                        type="button"
+                        className={`horizon-btn${isPublicPreset ? ' is-active' : ''}`}
+                        onClick={() => applyChargingMixPreset(0, 50, 50)}
+                      >
+                        {t.studio.mixPublic}
+                      </button>
+                      <button
+                        type="button"
+                        className={`horizon-btn${customMixMode ? ' is-active' : ''}`}
+                        onClick={() => setCustomMixMode(true)}
+                      >
+                        {t.studio.mixCustom}
+                      </button>
+                    </div>
+                    <span
+                      className={`mix-total-note tabular-nums${
+                        customMixMode && totalMixPct !== 100
+                          ? ' is-error'
+                          : totalMixPct !== 100
+                            ? ' is-warn'
+                            : ''
+                      }`}
+                    >
+                      {t.studio.mixTotalNote(totalMixPct)}
+                    </span>
                   </div>
                 </div>
 
-                {!isEnergyOnly && (
+                <div className="charging-tiers-grid">
+                  <div className="charging-tier-box">
+                    <div className="tier-head">
+                      <label htmlFor="home-ac-price" className="tier-name">
+                        {t.studio.homeAcLabel}
+                      </label>
+                      <div className="tier-share-input-wrap tabular-nums">
+                        <NumericField
+                          min={0}
+                          max={100}
+                          decimals={0}
+                          value={assumptions.homeAcShare}
+                          onValueChange={(nextVal) =>
+                            updateChargingShare('homeAcShare', nextVal)
+                          }
+                          ariaLabel={`${t.studio.homeAcLabel} ${t.studio.shareSuffix}`}
+                          className="tier-share-input tabular-nums"
+                        />
+                        <span>%</span>
+                      </div>
+                    </div>
+                    <div className="tier-controls">
+                      <NumericField
+                        id="home-ac-price"
+                        min={0.05}
+                        max={1.5}
+                        decimals={2}
+                        value={assumptions.homeAcPrice}
+                        onValueChange={(nextVal) =>
+                          setAssumptions((prev) => ({
+                            ...prev,
+                            homeAcPrice: nextVal,
+                          }))
+                        }
+                        ariaLabel={t.studio.homeAcLabel}
+                        className="num-input tabular-nums"
+                      />
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={customMixMode ? 1 : 5}
+                        value={assumptions.homeAcShare}
+                        onChange={(e) =>
+                          updateChargingShare(
+                            'homeAcShare',
+                            Number(e.target.value)
+                          )
+                        }
+                        aria-label={`${t.studio.homeAcLabel} ${t.studio.shareSuffix}`}
+                        className="range-input tier-range"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="charging-tier-box">
+                    <div className="tier-head">
+                      <label htmlFor="public-ac-price" className="tier-name">
+                        {t.studio.publicAcLabel}
+                      </label>
+                      <div className="tier-share-input-wrap tabular-nums">
+                        <NumericField
+                          min={0}
+                          max={100}
+                          decimals={0}
+                          value={assumptions.publicAcShare}
+                          onValueChange={(nextVal) =>
+                            updateChargingShare('publicAcShare', nextVal)
+                          }
+                          ariaLabel={`${t.studio.publicAcLabel} ${t.studio.shareSuffix}`}
+                          className="tier-share-input tabular-nums"
+                        />
+                        <span>%</span>
+                      </div>
+                    </div>
+                    <div className="tier-controls">
+                      <NumericField
+                        id="public-ac-price"
+                        min={0.05}
+                        max={1.5}
+                        decimals={2}
+                        value={assumptions.publicAcPrice}
+                        onValueChange={(nextVal) =>
+                          setAssumptions((prev) => ({
+                            ...prev,
+                            publicAcPrice: nextVal,
+                          }))
+                        }
+                        ariaLabel={t.studio.publicAcLabel}
+                        className="num-input tabular-nums"
+                      />
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={customMixMode ? 1 : 5}
+                        value={assumptions.publicAcShare}
+                        onChange={(e) =>
+                          updateChargingShare(
+                            'publicAcShare',
+                            Number(e.target.value)
+                          )
+                        }
+                        aria-label={`${t.studio.publicAcLabel} ${t.studio.shareSuffix}`}
+                        className="range-input tier-range"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="charging-tier-box">
+                    <div className="tier-head">
+                      <label htmlFor="public-dc-price" className="tier-name">
+                        {t.studio.publicDcLabel}
+                      </label>
+                      <div className="tier-share-input-wrap tabular-nums">
+                        <NumericField
+                          min={0}
+                          max={100}
+                          decimals={0}
+                          value={assumptions.publicDcShare}
+                          onValueChange={(nextVal) =>
+                            updateChargingShare('publicDcShare', nextVal)
+                          }
+                          ariaLabel={`${t.studio.publicDcLabel} ${t.studio.shareSuffix}`}
+                          className="tier-share-input tabular-nums"
+                        />
+                        <span>%</span>
+                      </div>
+                    </div>
+                    <div className="tier-controls">
+                      <NumericField
+                        id="public-dc-price"
+                        min={0.05}
+                        max={2.0}
+                        decimals={2}
+                        value={assumptions.publicDcPrice}
+                        onValueChange={(nextVal) =>
+                          setAssumptions((prev) => ({
+                            ...prev,
+                            publicDcPrice: nextVal,
+                          }))
+                        }
+                        ariaLabel={t.studio.publicDcLabel}
+                        className="num-input tabular-nums"
+                      />
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={customMixMode ? 1 : 5}
+                        value={assumptions.publicDcShare}
+                        onChange={(e) =>
+                          updateChargingShare(
+                            'publicDcShare',
+                            Number(e.target.value)
+                          )
+                        }
+                        aria-label={`${t.studio.publicDcLabel} ${t.studio.shareSuffix}`}
+                        className="range-input tier-range"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="charging-extras-group">
+                <div className="charging-group-head">
+                  <span className="charging-group-title">
+                    {t.studio.lossesFeesTitle}
+                  </span>
+                  <span className="blended-rate-note tabular-nums">
+                    {t.studio.avgPrefix}{' '}
+                    {formatEur(blendedElecPrice, 3, t.locale)}
+                    /kWh
+                  </span>
+                </div>
+
+                <div
+                  className={`charging-extras-grid${
+                    isEnergyOnly ? ' is-energy-only' : ''
+                  }`}
+                >
                   <div className="assumption-field">
                     <label
-                      htmlFor="buy-wallbox-input"
+                      htmlFor="rent-wallbox-input"
                       className="assumption-label"
                     >
-                      {t.studio.wallboxLabel}
+                      {t.studio.fixedFeeLabel}
                     </label>
                     <NumericField
-                      id="buy-wallbox-input"
+                      id="rent-wallbox-input"
                       min={0}
-                      max={6000}
+                      max={100}
                       decimals={0}
-                      value={draftAssumptions.wallboxCost}
+                      value={assumptions.monthlyChargingFee}
                       onValueChange={(nextVal) =>
-                        setDraftAssumptions((prev) => ({
+                        setAssumptions((prev) => ({
                           ...prev,
-                          wallboxCost: nextVal,
+                          monthlyChargingFee: nextVal,
                         }))
                       }
                       className="num-input tabular-nums"
@@ -1870,7 +1854,7 @@ export function ComparisonStudio({
                     <div
                       className="wallbox-applies-row"
                       role="group"
-                      aria-label={`${t.studio.wallboxLabel} — ${t.studio.appliesToLabel}`}
+                      aria-label={`${t.studio.fixedFeeLabel} — ${t.studio.appliesToLabel}`}
                     >
                       <span className="wallbox-applies-label">
                         {t.studio.appliesToLabel}:
@@ -1879,11 +1863,11 @@ export function ComparisonStudio({
                         <label className="wallbox-check-label">
                           <input
                             type="checkbox"
-                            checked={draftAssumptions.buyWallboxElectric}
+                            checked={assumptions.rentWallboxElectric}
                             onChange={(e) =>
-                              setDraftAssumptions((prev) => ({
+                              setAssumptions((prev) => ({
                                 ...prev,
-                                buyWallboxElectric: e.target.checked,
+                                rentWallboxElectric: e.target.checked,
                               }))
                             }
                           />
@@ -1894,11 +1878,11 @@ export function ComparisonStudio({
                         <label className="wallbox-check-label">
                           <input
                             type="checkbox"
-                            checked={draftAssumptions.buyWallboxHybrid}
+                            checked={assumptions.rentWallboxHybrid}
                             onChange={(e) =>
-                              setDraftAssumptions((prev) => ({
+                              setAssumptions((prev) => ({
                                 ...prev,
-                                buyWallboxHybrid: e.target.checked,
+                                rentWallboxHybrid: e.target.checked,
                               }))
                             }
                           />
@@ -1912,31 +1896,110 @@ export function ComparisonStudio({
                       )}
                     </div>
                   </div>
-                )}
+
+                  {!isEnergyOnly && (
+                    <div className="assumption-field">
+                      <label
+                        htmlFor="buy-wallbox-input"
+                        className="assumption-label"
+                      >
+                        {t.studio.wallboxLabel}
+                      </label>
+                      <NumericField
+                        id="buy-wallbox-input"
+                        min={0}
+                        max={6000}
+                        decimals={0}
+                        value={assumptions.wallboxCost}
+                        onValueChange={(nextVal) =>
+                          setAssumptions((prev) => ({
+                            ...prev,
+                            wallboxCost: nextVal,
+                          }))
+                        }
+                        className="num-input tabular-nums"
+                      />
+                      <div
+                        className="wallbox-applies-row"
+                        role="group"
+                        aria-label={`${t.studio.wallboxLabel} — ${t.studio.appliesToLabel}`}
+                      >
+                        <span className="wallbox-applies-label">
+                          {t.studio.appliesToLabel}:
+                        </span>
+                        {hasElectric && (
+                          <label className="wallbox-check-label">
+                            <input
+                              type="checkbox"
+                              checked={assumptions.buyWallboxElectric}
+                              onChange={(e) =>
+                                setAssumptions((prev) => ({
+                                  ...prev,
+                                  buyWallboxElectric: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>{t.powertrains.electric.shortLabel}</span>
+                          </label>
+                        )}
+                        {hasActiveHybrid && (
+                          <label className="wallbox-check-label">
+                            <input
+                              type="checkbox"
+                              checked={assumptions.buyWallboxHybrid}
+                              onChange={(e) =>
+                                setAssumptions((prev) => ({
+                                  ...prev,
+                                  buyWallboxHybrid: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>{t.powertrains.hybrid.shortLabel}</span>
+                          </label>
+                        )}
+                        {!hasElectric && !hasActiveHybrid && (
+                          <span className="wallbox-none-note">
+                            {t.studio.noPlugInSelectedNote}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          </Collapse>
 
-          <div className="assumptions-calc-bar">
-            <span
-              className={`calc-status-note${
-                hasPendingSettings ? ' is-pending' : ''
-              }`}
-            >
-              <span className="calc-status-dot" aria-hidden="true" />
-              {hasPendingSettings
-                ? t.studio.settingsPendingNote
-                : t.studio.settingsSyncedNote}
-            </span>
-
+          {/* Live result, sticky while the inputs above are being changed */}
+          <div className="live-bar" style={{ borderColor: bestAccent }}>
+            <div className="live-bar-copy">
+              <span className="live-bar-kicker">{copy.live.cheapestNow}</span>
+              <span className="live-bar-main">
+                <strong style={{ color: bestAccent }} aria-live="polite">
+                  {t.powertrains[bestCar.powertrain].label}
+                </strong>{' '}
+                <AnimatedNumber
+                  value={bestRes.activeTotal}
+                  format={(v) => formatEur(v, 0, t.locale)}
+                  className="live-bar-total tabular-nums"
+                />
+              </span>
+              <span className="live-bar-lead tabular-nums">
+                {runnerUp && runnerUpGap > 1
+                  ? copy.live.lead(
+                      formatEur(runnerUpGap, 0, t.locale),
+                      t.powertrains[activeCars[runnerUp.idx].powertrain]
+                        .shortLabel
+                    )
+                  : copy.live.tied}
+              </span>
+            </div>
             <button
               type="button"
-              onClick={handleCalculate}
-              className={`btn btn-primary calculate-btn${
-                hasPendingSettings ? ' is-pending' : ''
-              }`}
+              className="btn btn-primary btn-sm"
+              onClick={scrollToResults}
             >
-              {t.studio.calculateBtn}
+              {copy.live.showDetails}
             </button>
           </div>
         </div>
@@ -2034,340 +2097,357 @@ export function ComparisonStudio({
                     )}
                   </div>
 
-                  <div className="slot-inputs-grid">
-                    <div className="slot-input-subheading">
-                      {t.studio.groupConsumption}
+                  <FoldToggle
+                    controls="car-details-mobile"
+                    open={showCarDetails}
+                    label={copy.live.tuneCar}
+                    onToggle={() => setShowCarDetails((v) => !v)}
+                  />
+                  <Collapse id="car-details-mobile" open={showCarDetails}>
+                    <div className="slot-inputs-grid">
+                      <div className="slot-input-subheading">
+                        {t.studio.groupConsumption}
+                      </div>
+                      {editCar.powertrain === 'hybrid' ? (
+                        <>
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              <span>
+                                {t.studio.hybridFwName}{' '}
+                                <span className="nowrap-unit">(L/100 km)</span>
+                              </span>
+                            </span>
+                            <NumericField
+                              min={0}
+                              max={25}
+                              decimals={1}
+                              value={editCar.hybridWeightedFuel}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'hybridWeightedFuel',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              <span>
+                                {t.studio.hybridFcsName}{' '}
+                                <span className="nowrap-unit">(L/100 km)</span>
+                              </span>
+                            </span>
+                            <NumericField
+                              min={1}
+                              max={25}
+                              decimals={1}
+                              value={editCar.hybridDepletedFuel}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'hybridDepletedFuel',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              <span>
+                                {t.studio.hybridRangeName}{' '}
+                                <span className="nowrap-unit">(km)</span>
+                              </span>
+                            </span>
+                            <NumericField
+                              min={5}
+                              max={250}
+                              decimals={0}
+                              value={editCar.hybridElectricRangeKm}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'hybridElectricRangeKm',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              <span>
+                                {t.studio.hybridBatteryName}{' '}
+                                <span className="nowrap-unit">(kWh)</span>
+                              </span>
+                            </span>
+                            <NumericField
+                              min={1}
+                              max={60}
+                              decimals={1}
+                              value={editCar.hybridBatteryKwh}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'hybridBatteryKwh',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+                        </>
+                      ) : (
+                        <label className="slot-input-item">
+                          <span className="slot-input-label">
+                            {t.studio.combinedConsumptionName}{' '}
+                            <span className="nowrap-unit">
+                              ({editMeta.consumptionUnit})
+                            </span>
+                          </span>
+                          <NumericField
+                            min={1}
+                            max={40}
+                            decimals={1}
+                            value={editCar.consumption}
+                            onValueChange={(nextVal) =>
+                              updateSlotField(
+                                effectiveEditIdx,
+                                'consumption',
+                                nextVal
+                              )
+                            }
+                            className="slot-num-input tabular-nums"
+                          />
+                        </label>
+                      )}
+
+                      {!isEnergyOnly && (
+                        <>
+                          <div className="slot-input-subheading">
+                            {t.studio.groupPurchaseResale}
+                          </div>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.purchasePriceLabel}
+                            </span>
+                            <NumericField
+                              min={1000}
+                              max={250000}
+                              decimals={0}
+                              value={editCar.purchasePrice}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'purchasePrice',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.resaleLabel(assumptions.years)}
+                            </span>
+                            <NumericField
+                              min={10}
+                              max={90}
+                              decimals={0}
+                              value={editCar.resalePct}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'resalePct',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <div className="slot-input-subheading">
+                            {t.studio.groupYearlyCosts}
+                          </div>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.serviceYrLabel}
+                            </span>
+                            <NumericField
+                              min={0}
+                              max={5000}
+                              decimals={0}
+                              value={editCar.annualService}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'annualService',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.roadTaxYrLabel}
+                            </span>
+                            <NumericField
+                              min={0}
+                              max={4000}
+                              decimals={0}
+                              value={editCar.annualTax}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'annualTax',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.insuranceYrLabel}
+                            </span>
+                            <NumericField
+                              min={0}
+                              max={6000}
+                              decimals={0}
+                              value={editCar.annualInsurance}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  effectiveEditIdx,
+                                  'annualInsurance',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+                        </>
+                      )}
                     </div>
-                    {editCar.powertrain === 'hybrid' ? (
-                      <>
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            <span>
-                              {t.studio.hybridFwName}{' '}
-                              <span className="nowrap-unit">(L/100 km)</span>
-                            </span>
-                          </span>
-                          <NumericField
-                            min={0}
-                            max={25}
-                            decimals={1}
-                            value={editCar.hybridWeightedFuel}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'hybridWeightedFuel',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
 
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            <span>
-                              {t.studio.hybridFcsName}{' '}
-                              <span className="nowrap-unit">(L/100 km)</span>
-                            </span>
-                          </span>
-                          <NumericField
-                            min={1}
-                            max={25}
-                            decimals={1}
-                            value={editCar.hybridDepletedFuel}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'hybridDepletedFuel',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
-
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            <span>
-                              {t.studio.hybridRangeName}{' '}
-                              <span className="nowrap-unit">(km)</span>
-                            </span>
-                          </span>
-                          <NumericField
-                            min={5}
-                            max={250}
-                            decimals={0}
-                            value={editCar.hybridElectricRangeKm}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'hybridElectricRangeKm',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
-
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            <span>
-                              {t.studio.hybridBatteryName}{' '}
-                              <span className="nowrap-unit">(kWh)</span>
-                            </span>
-                          </span>
-                          <NumericField
-                            min={1}
-                            max={60}
-                            decimals={1}
-                            value={editCar.hybridBatteryKwh}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'hybridBatteryKwh',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
-                      </>
-                    ) : (
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
-                          {t.studio.combinedConsumptionName}{' '}
-                          <span className="nowrap-unit">
-                            ({editMeta.consumptionUnit})
-                          </span>
+                    {editCar.powertrain === 'hybrid' && editRes.hybridStats && (
+                      <div className="hybrid-config-block">
+                        <span className="assumption-label">
+                          {t.studio.hybridTripLabel}
                         </span>
-                        <NumericField
-                          min={1}
-                          max={40}
-                          decimals={1}
-                          value={editCar.consumption}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(
-                              effectiveEditIdx,
-                              'consumption',
-                              nextVal
-                            )
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-                    )}
-
-                    {!isEnergyOnly && (
-                      <>
-                        <div className="slot-input-subheading">
-                          {t.studio.groupPurchaseResale}
-                        </div>
-
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            {t.studio.purchasePriceLabel}
-                          </span>
-                          <NumericField
-                            min={1000}
-                            max={250000}
-                            decimals={0}
-                            value={editCar.purchasePrice}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'purchasePrice',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
-
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            {t.studio.resaleLabel(draftAssumptions.years)}
-                          </span>
-                          <NumericField
-                            min={10}
-                            max={90}
-                            decimals={0}
-                            value={editCar.resalePct}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'resalePct',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
-
-                        <div className="slot-input-subheading">
-                          {t.studio.groupYearlyCosts}
-                        </div>
-
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            {t.studio.serviceYrLabel}
-                          </span>
-                          <NumericField
-                            min={0}
-                            max={5000}
-                            decimals={0}
-                            value={editCar.annualService}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'annualService',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
-
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            {t.studio.roadTaxYrLabel}
-                          </span>
-                          <NumericField
-                            min={0}
-                            max={4000}
-                            decimals={0}
-                            value={editCar.annualTax}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'annualTax',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
-
-                        <label className="slot-input-item">
-                          <span className="slot-input-label">
-                            {t.studio.insuranceYrLabel}
-                          </span>
-                          <NumericField
-                            min={0}
-                            max={6000}
-                            decimals={0}
-                            value={editCar.annualInsurance}
-                            onValueChange={(nextVal) =>
-                              updateSlotField(
-                                effectiveEditIdx,
-                                'annualInsurance',
-                                nextVal
-                              )
-                            }
-                            className="slot-num-input tabular-nums"
-                          />
-                        </label>
-                      </>
-                    )}
-                  </div>
-
-                  {editCar.powertrain === 'hybrid' && editRes.hybridStats && (
-                    <div className="hybrid-config-block">
-                      <span className="assumption-label">
-                        {t.studio.hybridTripLabel}
-                      </span>
-                      <div
-                        className="hybrid-trip-toggle"
-                        role="group"
-                        aria-label={t.studio.hybridTripLabel}
-                      >
-                        <button
-                          type="button"
-                          className={`horizon-btn${
-                            editCar.hybridTripProfile === 'short'
-                              ? ' is-active'
-                              : ''
-                          }`}
-                          onClick={() =>
-                            updateSlotTripProfile(effectiveEditIdx, 'short')
-                          }
+                        <div
+                          className="hybrid-trip-toggle"
+                          role="group"
+                          aria-label={t.studio.hybridTripLabel}
                         >
-                          {t.studio.hybridTripShort}
-                        </button>
-                        <button
-                          type="button"
-                          className={`horizon-btn${
-                            editCar.hybridTripProfile === 'long'
-                              ? ' is-active'
-                              : ''
-                          }`}
-                          onClick={() =>
-                            updateSlotTripProfile(effectiveEditIdx, 'long')
-                          }
-                        >
-                          {t.studio.hybridTripLong}
-                        </button>
-                      </div>
-                      <div className="hybrid-share-summary">
-                        <p className="hybrid-share-subnote">
-                          {t.studio.hybridOfficialNote(
-                            String(Math.round(editRes.hybridStats.uf * 100)),
-                            editCar.hybridTripProfile === 'long'
-                          )}
-                        </p>
-                        <dl className="hybrid-share-grid tabular-nums">
-                          <div className="hybrid-share-row">
-                            <dt>{t.studio.hybridShareElectricLabel}</dt>
-                            <dd>
-                              {Math.round(editRes.hybridStats.electricShareS * 100)}%
-                            </dd>
-                          </div>
-                          <div className="hybrid-share-row">
-                            <dt>{t.studio.hybridFuelUsedLabel}</dt>
-                            <dd>
-                              {editRes.hybridStats.fuelPer100Km.toFixed(1)} L/100 km
-                            </dd>
-                          </div>
-                          <div className="hybrid-share-row">
-                            <dt>{t.studio.hybridElecChargedLabel}</dt>
-                            <dd>
-                              {editRes.hybridStats.elecWallPer100Km.toFixed(1)} kWh/100 km
-                            </dd>
-                          </div>
-                        </dl>
-                      </div>
-                    </div>
-                  )}
-
-                  {!isEnergyOnly &&
-                    (editCar.powertrain === 'hybrid' ||
-                      editCar.powertrain === 'electric') && (
-                      <div className="subsidy-row">
-                        <label className="subsidy-toggle">
-                          <input
-                            type="checkbox"
-                            checked={editCar.subsidyEnabled}
-                            onChange={() => toggleSlotSubsidy(effectiveEditIdx)}
-                          />
-                          <span>{t.studio.optionalSubsidy}</span>
-                        </label>
-                        <NumericField
-                          min={0}
-                          max={25000}
-                          decimals={0}
-                          disabled={!editCar.subsidyEnabled}
-                          value={editCar.subsidyAmount}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(
-                              effectiveEditIdx,
-                              'subsidyAmount',
-                              nextVal
-                            )
-                          }
-                          ariaLabel={`${t.studio.optionalSubsidy} ${t.studio.carWord} ${effectiveEditIdx + 1}`}
-                          className="subsidy-input tabular-nums"
-                        />
+                          <button
+                            type="button"
+                            className={`horizon-btn${
+                              editCar.hybridTripProfile === 'short'
+                                ? ' is-active'
+                                : ''
+                            }`}
+                            onClick={() =>
+                              updateSlotTripProfile(effectiveEditIdx, 'short')
+                            }
+                          >
+                            {t.studio.hybridTripShort}
+                          </button>
+                          <button
+                            type="button"
+                            className={`horizon-btn${
+                              editCar.hybridTripProfile === 'long'
+                                ? ' is-active'
+                                : ''
+                            }`}
+                            onClick={() =>
+                              updateSlotTripProfile(effectiveEditIdx, 'long')
+                            }
+                          >
+                            {t.studio.hybridTripLong}
+                          </button>
+                        </div>
+                        <div className="hybrid-share-summary">
+                          <p className="hybrid-share-subnote">
+                            {t.studio.hybridOfficialNote(
+                              String(Math.round(editRes.hybridStats.uf * 100)),
+                              editCar.hybridTripProfile === 'long'
+                            )}
+                          </p>
+                          <dl className="hybrid-share-grid tabular-nums">
+                            <div className="hybrid-share-row">
+                              <dt>{t.studio.hybridShareElectricLabel}</dt>
+                              <dd>
+                                {Math.round(
+                                  editRes.hybridStats.electricShareS * 100
+                                )}
+                                %
+                              </dd>
+                            </div>
+                            <div className="hybrid-share-row">
+                              <dt>{t.studio.hybridFuelUsedLabel}</dt>
+                              <dd>
+                                {editRes.hybridStats.fuelPer100Km.toFixed(1)}{' '}
+                                L/100 km
+                              </dd>
+                            </div>
+                            <div className="hybrid-share-row">
+                              <dt>{t.studio.hybridElecChargedLabel}</dt>
+                              <dd>
+                                {editRes.hybridStats.elecWallPer100Km.toFixed(
+                                  1
+                                )}{' '}
+                                kWh/100 km
+                              </dd>
+                            </div>
+                          </dl>
+                        </div>
                       </div>
                     )}
+
+                    {!isEnergyOnly &&
+                      (editCar.powertrain === 'hybrid' ||
+                        editCar.powertrain === 'electric') && (
+                        <div className="subsidy-row">
+                          <label className="subsidy-toggle">
+                            <input
+                              type="checkbox"
+                              checked={editCar.subsidyEnabled}
+                              onChange={() =>
+                                toggleSlotSubsidy(effectiveEditIdx)
+                              }
+                            />
+                            <span>{t.studio.optionalSubsidy}</span>
+                          </label>
+                          <NumericField
+                            min={0}
+                            max={25000}
+                            decimals={0}
+                            disabled={!editCar.subsidyEnabled}
+                            value={editCar.subsidyAmount}
+                            onValueChange={(nextVal) =>
+                              updateSlotField(
+                                effectiveEditIdx,
+                                'subsidyAmount',
+                                nextVal
+                              )
+                            }
+                            ariaLabel={`${t.studio.optionalSubsidy} ${t.studio.carWord} ${effectiveEditIdx + 1}`}
+                            className="subsidy-input tabular-nums"
+                          />
+                        </div>
+                      )}
+                  </Collapse>
                 </div>
               );
             })()}
@@ -2410,6 +2490,7 @@ export function ComparisonStudio({
                   return (
                     <div
                       key={car.slotId}
+                      data-winner-card={car.slotId}
                       className={`mobile-matrix-col${
                         isWinner ? ' is-leader' : ''
                       }`}
@@ -2458,6 +2539,7 @@ export function ComparisonStudio({
 
                       {isWinner ? (
                         <span
+                          data-winner-badge
                           className="mobile-col-badge is-winner"
                           style={{ backgroundColor: color, color: '#f4f6f5' }}
                         >
@@ -2470,9 +2552,11 @@ export function ComparisonStudio({
                       )}
 
                       <div className="mobile-col-primary">
-                        <span className="mobile-col-total tabular-nums">
-                          {formatEur(res.activeTotal, 0, t.locale)}
-                        </span>
+                        <AnimatedNumber
+                          value={res.activeTotal}
+                          format={(v) => formatEur(v, 0, t.locale)}
+                          className="mobile-col-total tabular-nums"
+                        />
                         <span className="mobile-col-sub tabular-nums">
                           {formatEur(res.activeMonthly, 0, t.locale)}/
                           {t.studio.moUnit}
@@ -2625,680 +2709,715 @@ export function ComparisonStudio({
               compareCount === 2 ? 'cols-2' : 'cols-3'
             }`}
           >
-          {activeCars.map((car, idx) => {
-            const res = results[idx];
-            const meta = POWERTRAIN_META[car.powertrain];
-            const color = isDark ? meta.darkColor : meta.color;
-            const isWinner = idx === bestIdx;
-            const deltaVsWinner = res.activeTotal - minActiveTotal;
-            const effResalePct =
-              draftAssumptions.years !== assumptions.years
-                ? scaleResalePctForHorizon(
-                    car.powertrain,
-                    car.bodyClass,
-                    car.resalePct,
-                    draftAssumptions.years,
-                    assumptions.years
-                  )
-                : car.resalePct;
+            {activeCars.map((car, idx) => {
+              const res = results[idx];
+              const meta = POWERTRAIN_META[car.powertrain];
+              const color = isDark ? meta.darkColor : meta.color;
+              const isWinner = idx === bestIdx;
+              const deltaVsWinner = res.activeTotal - minActiveTotal;
 
-            const depW = isEnergyOnly
-              ? 0
-              : (res.netDepreciation / maxActiveTotal) * 100;
-            const wallW = isEnergyOnly
-              ? 0
-              : (res.wallboxCost / maxActiveTotal) * 100;
-            const eneW = (res.totalEnergyCost / maxActiveTotal) * 100;
-            const srvW = isEnergyOnly
-              ? 0
-              : (res.totalServiceCost / maxActiveTotal) * 100;
-            const taxInsW = isEnergyOnly
-              ? 0
-              : ((res.totalTaxCost + res.totalInsuranceCost) /
-                  maxActiveTotal) *
-                100;
+              const depW = isEnergyOnly
+                ? 0
+                : (res.netDepreciation / maxActiveTotal) * 100;
+              const wallW = isEnergyOnly
+                ? 0
+                : (res.wallboxCost / maxActiveTotal) * 100;
+              const eneW = (res.totalEnergyCost / maxActiveTotal) * 100;
+              const srvW = isEnergyOnly
+                ? 0
+                : (res.totalServiceCost / maxActiveTotal) * 100;
+              const taxInsW = isEnergyOnly
+                ? 0
+                : ((res.totalTaxCost + res.totalInsuranceCost) /
+                    maxActiveTotal) *
+                  100;
 
-            return (
-              <article
-                key={car.slotId}
-                className={`compare-card${isWinner ? ' is-leader' : ''}`}
-                style={isWinner ? { borderColor: color } : undefined}
-              >
-                <div className="compare-card-head">
-                  <span className="compare-slot-kicker">
-                    {t.studio.carWord} {idx + 1} · {t.bodyClasses[car.bodyClass]}
-                  </span>
-
-                  <div className="compare-card-head-right">
-                    {isWinner ? (
-                      <span
-                        className="winner-tag"
-                        style={{ backgroundColor: color, color: '#f4f6f5' }}
-                      >
-                        {t.studio.winnerBestValue}
-                      </span>
-                    ) : (
-                      <span className="delta-tag tabular-nums">
-                        {t.studio.vsWinner(
-                          formatEur(deltaVsWinner, 0, t.locale)
-                        )}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      className="reset-link"
-                      onClick={() => resetSlotToPreset(idx)}
-                      aria-label={`${t.studio.reset} ${t.studio.carWord} ${idx + 1}`}
-                    >
-                      <svg
-                        width="11"
-                        height="11"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                        <polyline points="3 3 3 8 8 8" />
-                      </svg>
-                      <span>{t.studio.reset}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Powertrain Type Tabs */}
-                <div
-                  className="slot-pt-tabs"
-                  role="tablist"
-                  aria-label={`${t.studio.carWord} ${idx + 1}`}
+              return (
+                <article
+                  key={car.slotId}
+                  data-winner-card={car.slotId}
+                  className={`compare-card${isWinner ? ' is-leader' : ''}`}
+                  style={isWinner ? { borderColor: color } : undefined}
                 >
-                  {POWERTRAIN_ORDER.map((pt) => (
-                    <button
-                      key={pt}
-                      type="button"
-                      role="tab"
-                      aria-selected={car.powertrain === pt}
-                      className={`slot-pt-btn${
-                        car.powertrain === pt ? ' is-active' : ''
-                      }`}
-                      onClick={() => updateSlotPowertrain(idx, pt)}
-                    >
-                      {t.powertrains[pt].shortLabel}
-                    </button>
-                  ))}
-                </div>
+                  <div className="compare-card-head">
+                    <span className="compare-slot-kicker">
+                      {t.studio.carWord} {idx + 1} ·{' '}
+                      {t.bodyClasses[car.bodyClass]}
+                    </span>
 
-                {/* Vehicle Sketch Preview */}
-                <div className="compare-card-sketch">
-                  <CarSketch
-                    powertrain={car.powertrain}
-                    bodyClass={car.bodyClass}
-                    accentColor={color}
-                    className="compare-sketch-svg"
-                  />
-                </div>
-
-                {/* Body Class Switcher */}
-                <div
-                  className="body-class-row"
-                  role="group"
-                  aria-label={`${t.studio.carWord} ${idx + 1}`}
-                >
-                  {(['compact', 'sedan', 'suv'] as BodyClassId[]).map(
-                    (bodyId) => (
-                      <button
-                        key={bodyId}
-                        type="button"
-                        className={`body-class-btn${
-                          car.bodyClass === bodyId ? ' is-active' : ''
-                        }`}
-                        onClick={() => updateSlotBodyClass(idx, bodyId)}
-                      >
-                        {t.bodyClasses[bodyId]}
-                      </button>
-                    )
-                  )}
-                </div>
-
-                {/* Primary Headline Metrics */}
-                <div className="tco-headline-block">
-                  <div className="tco-primary">
-                    <span className="tco-label">
-                      {isEnergyOnly
-                        ? t.studio.energySpendYr(assumptions.years)
-                        : t.studio.totalCostYr(assumptions.years)}
-                    </span>
-                    <span className="tco-big tabular-nums">
-                      {formatEur(res.activeTotal, 0, t.locale)}
-                    </span>
-                    <span className="tco-sub-line tabular-nums">
-                      {formatEur(res.activeMonthly, 0, t.locale)} /{' '}
-                      {t.studio.moUnit} ·{' '}
-                      {formatEur(res.activePerKm, 2, t.locale)} /{' '}
-                      {t.studio.kmUnit}
-                    </span>
-                  </div>
-
-                  <div className="tco-energy-box">
-                    <span className="tco-label">
-                      {isEnergyOnly
-                        ? t.studio.annualEnergyLabel
-                        : t.studio.energySpendLabel}
-                    </span>
-                    <span
-                      className="tco-energy-val tabular-nums"
-                      style={{ color }}
-                    >
-                      {formatEur(res.annualEnergyCost, 0, t.locale)} /{' '}
-                      {t.studio.yrUnit}
-                    </span>
-                    <span className="tco-sub-line tabular-nums">
-                      {formatEur(res.energyCostPer100Km, 2, t.locale)} / 100 km
-                    </span>
-                  </div>
-                </div>
-
-                {/* Stacked Proportional Cost Bar */}
-                <div className="cost-bar-wrap" aria-label="Cost proportion bar">
-                  <div className="cost-bar-track">
-                    {!isEnergyOnly && (
-                      <>
+                    <div className="compare-card-head-right">
+                      {isWinner ? (
                         <span
-                          className="cost-seg"
-                          style={{ width: `${depW}%`, backgroundColor: color }}
-                          title={formatEur(res.netDepreciation, 0, t.locale)}
-                        />
-                        {wallW > 0 && (
+                          data-winner-badge
+                          className="winner-tag"
+                          style={{ backgroundColor: color, color: '#f4f6f5' }}
+                        >
+                          {t.studio.winnerBestValue}
+                        </span>
+                      ) : (
+                        <span className="delta-tag tabular-nums">
+                          {t.studio.vsWinner(
+                            formatEur(deltaVsWinner, 0, t.locale)
+                          )}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="reset-link"
+                        onClick={() => resetSlotToPreset(idx)}
+                        aria-label={`${t.studio.reset} ${t.studio.carWord} ${idx + 1}`}
+                      >
+                        <svg
+                          width="11"
+                          height="11"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                          <polyline points="3 3 3 8 8 8" />
+                        </svg>
+                        <span>{t.studio.reset}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Powertrain Type Tabs */}
+                  <div
+                    className="slot-pt-tabs"
+                    role="tablist"
+                    aria-label={`${t.studio.carWord} ${idx + 1}`}
+                  >
+                    {POWERTRAIN_ORDER.map((pt) => (
+                      <button
+                        key={pt}
+                        type="button"
+                        role="tab"
+                        aria-selected={car.powertrain === pt}
+                        className={`slot-pt-btn${
+                          car.powertrain === pt ? ' is-active' : ''
+                        }`}
+                        onClick={() => updateSlotPowertrain(idx, pt)}
+                      >
+                        {t.powertrains[pt].shortLabel}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Vehicle Sketch Preview */}
+                  <div className="compare-card-sketch">
+                    <CarSketch
+                      powertrain={car.powertrain}
+                      bodyClass={car.bodyClass}
+                      accentColor={color}
+                      className="compare-sketch-svg"
+                    />
+                  </div>
+
+                  {/* Body Class Switcher */}
+                  <div
+                    className="body-class-row"
+                    role="group"
+                    aria-label={`${t.studio.carWord} ${idx + 1}`}
+                  >
+                    {(['compact', 'sedan', 'suv'] as BodyClassId[]).map(
+                      (bodyId) => (
+                        <button
+                          key={bodyId}
+                          type="button"
+                          className={`body-class-btn${
+                            car.bodyClass === bodyId ? ' is-active' : ''
+                          }`}
+                          onClick={() => updateSlotBodyClass(idx, bodyId)}
+                        >
+                          {t.bodyClasses[bodyId]}
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  {/* Primary Headline Metrics */}
+                  <div className="tco-headline-block">
+                    <div className="tco-primary">
+                      <span className="tco-label">
+                        {isEnergyOnly
+                          ? t.studio.energySpendYr(assumptions.years)
+                          : t.studio.totalCostYr(assumptions.years)}
+                      </span>
+                      <AnimatedNumber
+                        value={res.activeTotal}
+                        format={(v) => formatEur(v, 0, t.locale)}
+                        className="tco-big tabular-nums"
+                      />
+                      <span className="tco-sub-line tabular-nums">
+                        {formatEur(res.activeMonthly, 0, t.locale)} /{' '}
+                        {t.studio.moUnit} ·{' '}
+                        {formatEur(res.activePerKm, 2, t.locale)} /{' '}
+                        {t.studio.kmUnit}
+                      </span>
+                    </div>
+
+                    <div className="tco-energy-box">
+                      <span className="tco-label">
+                        {isEnergyOnly
+                          ? t.studio.annualEnergyLabel
+                          : t.studio.energySpendLabel}
+                      </span>
+                      <span
+                        className="tco-energy-val tabular-nums"
+                        style={{ color }}
+                      >
+                        <AnimatedNumber
+                          value={res.annualEnergyCost}
+                          format={(v) => formatEur(v, 0, t.locale)}
+                        />{' '}
+                        / {t.studio.yrUnit}
+                      </span>
+                      <span className="tco-sub-line tabular-nums">
+                        {formatEur(res.energyCostPer100Km, 2, t.locale)} / 100
+                        km
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Stacked Proportional Cost Bar */}
+                  <div
+                    className="cost-bar-wrap"
+                    aria-label="Cost proportion bar"
+                  >
+                    <div className="cost-bar-track">
+                      {!isEnergyOnly && (
+                        <>
                           <span
                             className="cost-seg"
                             style={{
-                              width: `${wallW}%`,
+                              width: `${depW}%`,
                               backgroundColor: color,
-                              opacity: 0.82,
                             }}
-                            title={formatEur(res.wallboxCost, 0, t.locale)}
+                            title={formatEur(res.netDepreciation, 0, t.locale)}
                           />
-                        )}
-                      </>
+                          {wallW > 0 && (
+                            <span
+                              className="cost-seg"
+                              style={{
+                                width: `${wallW}%`,
+                                backgroundColor: color,
+                                opacity: 0.82,
+                              }}
+                              title={formatEur(res.wallboxCost, 0, t.locale)}
+                            />
+                          )}
+                        </>
+                      )}
+                      <span
+                        className="cost-seg"
+                        style={{
+                          width: `${eneW}%`,
+                          backgroundColor: color,
+                          opacity: isEnergyOnly ? 1 : 0.62,
+                        }}
+                        title={formatEur(res.totalEnergyCost, 0, t.locale)}
+                      />
+                      {!isEnergyOnly && (
+                        <>
+                          <span
+                            className="cost-seg"
+                            style={{
+                              width: `${srvW}%`,
+                              backgroundColor: color,
+                              opacity: 0.4,
+                            }}
+                            title={formatEur(res.totalServiceCost, 0, t.locale)}
+                          />
+                          <span
+                            className="cost-seg"
+                            style={{
+                              width: `${taxInsW}%`,
+                              backgroundColor: color,
+                              opacity: 0.22,
+                            }}
+                            title={formatEur(
+                              res.totalTaxCost + res.totalInsuranceCost,
+                              0,
+                              t.locale
+                            )}
+                          />
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Editable Vehicle Spec Inputs */}
+                  <FoldToggle
+                    controls={`car-details-${car.slotId}`}
+                    open={showCarDetails}
+                    label={copy.live.tuneCar}
+                    onToggle={() => setShowCarDetails((v) => !v)}
+                  />
+                  <Collapse
+                    id={`car-details-${car.slotId}`}
+                    open={showCarDetails}
+                  >
+                    <div className="slot-inputs-grid">
+                      <div className="slot-input-subheading">
+                        {t.studio.groupConsumption}
+                      </div>
+                      {car.powertrain === 'hybrid' ? (
+                        <>
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              <span>
+                                {t.studio.hybridFwName}{' '}
+                                <span className="nowrap-unit">(L/100 km)</span>
+                              </span>
+                            </span>
+                            <NumericField
+                              min={0}
+                              max={25}
+                              decimals={1}
+                              value={car.hybridWeightedFuel}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  idx,
+                                  'hybridWeightedFuel',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              <span>
+                                {t.studio.hybridFcsName}{' '}
+                                <span className="nowrap-unit">(L/100 km)</span>
+                              </span>
+                            </span>
+                            <NumericField
+                              min={1}
+                              max={25}
+                              decimals={1}
+                              value={car.hybridDepletedFuel}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  idx,
+                                  'hybridDepletedFuel',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              <span>
+                                {t.studio.hybridRangeName}{' '}
+                                <span className="nowrap-unit">(km)</span>
+                              </span>
+                            </span>
+                            <NumericField
+                              min={5}
+                              max={250}
+                              decimals={0}
+                              value={car.hybridElectricRangeKm}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  idx,
+                                  'hybridElectricRangeKm',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              <span>
+                                {t.studio.hybridBatteryName}{' '}
+                                <span className="nowrap-unit">(kWh)</span>
+                              </span>
+                            </span>
+                            <NumericField
+                              min={1}
+                              max={60}
+                              decimals={1}
+                              value={car.hybridBatteryKwh}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(
+                                  idx,
+                                  'hybridBatteryKwh',
+                                  nextVal
+                                )
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+                        </>
+                      ) : (
+                        <label className="slot-input-item">
+                          <span className="slot-input-label">
+                            <span>
+                              {t.studio.combinedConsumptionName}{' '}
+                              <span className="nowrap-unit">
+                                ({meta.consumptionUnit})
+                              </span>
+                            </span>
+                          </span>
+                          <NumericField
+                            min={1}
+                            max={40}
+                            decimals={1}
+                            value={car.consumption}
+                            onValueChange={(nextVal) =>
+                              updateSlotField(idx, 'consumption', nextVal)
+                            }
+                            className="slot-num-input tabular-nums"
+                          />
+                        </label>
+                      )}
+
+                      {!isEnergyOnly && (
+                        <>
+                          <div className="slot-input-subheading">
+                            {t.studio.groupPurchaseResale}
+                          </div>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.purchasePriceLabel}
+                            </span>
+                            <NumericField
+                              min={1000}
+                              max={250000}
+                              decimals={0}
+                              value={car.purchasePrice}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(idx, 'purchasePrice', nextVal)
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.resaleLabel(assumptions.years)}
+                            </span>
+                            <NumericField
+                              min={10}
+                              max={90}
+                              decimals={0}
+                              value={car.resalePct}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(idx, 'resalePct', nextVal)
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <div className="slot-input-subheading">
+                            {t.studio.groupYearlyCosts}
+                          </div>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.serviceYrLabel}
+                            </span>
+                            <NumericField
+                              min={0}
+                              max={5000}
+                              decimals={0}
+                              value={car.annualService}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(idx, 'annualService', nextVal)
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.roadTaxYrLabel}
+                            </span>
+                            <NumericField
+                              min={0}
+                              max={4000}
+                              decimals={0}
+                              value={car.annualTax}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(idx, 'annualTax', nextVal)
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+
+                          <label className="slot-input-item">
+                            <span className="slot-input-label">
+                              {t.studio.insuranceYrLabel}
+                            </span>
+                            <NumericField
+                              min={0}
+                              max={6000}
+                              decimals={0}
+                              value={car.annualInsurance}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(idx, 'annualInsurance', nextVal)
+                              }
+                              className="slot-num-input tabular-nums"
+                            />
+                          </label>
+                        </>
+                      )}
+                    </div>
+
+                    {car.powertrain === 'hybrid' && res.hybridStats && (
+                      <div className="hybrid-config-block">
+                        <span className="assumption-label">
+                          {t.studio.hybridTripLabel}
+                        </span>
+                        <div
+                          className="hybrid-trip-toggle"
+                          role="group"
+                          aria-label={t.studio.hybridTripLabel}
+                        >
+                          <button
+                            type="button"
+                            className={`horizon-btn${
+                              car.hybridTripProfile === 'short'
+                                ? ' is-active'
+                                : ''
+                            }`}
+                            onClick={() => updateSlotTripProfile(idx, 'short')}
+                          >
+                            {t.studio.hybridTripShort}
+                          </button>
+                          <button
+                            type="button"
+                            className={`horizon-btn${
+                              car.hybridTripProfile === 'long'
+                                ? ' is-active'
+                                : ''
+                            }`}
+                            onClick={() => updateSlotTripProfile(idx, 'long')}
+                          >
+                            {t.studio.hybridTripLong}
+                          </button>
+                        </div>
+                        <div className="hybrid-share-summary">
+                          <p className="hybrid-share-subnote">
+                            {t.studio.hybridOfficialNote(
+                              String(Math.round(res.hybridStats.uf * 100)),
+                              car.hybridTripProfile === 'long'
+                            )}
+                          </p>
+                          <dl className="hybrid-share-grid tabular-nums">
+                            <div className="hybrid-share-row">
+                              <dt>{t.studio.hybridShareElectricLabel}</dt>
+                              <dd>
+                                {Math.round(
+                                  res.hybridStats.electricShareS * 100
+                                )}
+                                %
+                              </dd>
+                            </div>
+                            <div className="hybrid-share-row">
+                              <dt>{t.studio.hybridFuelUsedLabel}</dt>
+                              <dd>
+                                {res.hybridStats.fuelPer100Km.toFixed(1)} L/100
+                                km
+                              </dd>
+                            </div>
+                            <div className="hybrid-share-row">
+                              <dt>{t.studio.hybridElecChargedLabel}</dt>
+                              <dd>
+                                {res.hybridStats.elecWallPer100Km.toFixed(1)}{' '}
+                                kWh/100 km
+                              </dd>
+                            </div>
+                          </dl>
+                        </div>
+                      </div>
                     )}
-                    <span
-                      className="cost-seg"
-                      style={{
-                        width: `${eneW}%`,
-                        backgroundColor: color,
-                        opacity: isEnergyOnly ? 1 : 0.62,
-                      }}
-                      title={formatEur(res.totalEnergyCost, 0, t.locale)}
-                    />
+
+                    {/* Uniform Subsidy Slot across all columns (Hybrid & Electric active, Gasoline/Diesel spacer) */}
+                    {!isEnergyOnly && (
+                      <div className="subsidy-slot">
+                        {(car.powertrain === 'hybrid' ||
+                          car.powertrain === 'electric') && (
+                          <div className="subsidy-row">
+                            <label className="subsidy-toggle">
+                              <input
+                                type="checkbox"
+                                checked={car.subsidyEnabled}
+                                onChange={() => toggleSlotSubsidy(idx)}
+                              />
+                              <span>{t.studio.optionalSubsidy}</span>
+                            </label>
+                            <NumericField
+                              min={0}
+                              max={25000}
+                              decimals={0}
+                              disabled={!car.subsidyEnabled}
+                              value={car.subsidyAmount}
+                              onValueChange={(nextVal) =>
+                                updateSlotField(idx, 'subsidyAmount', nextVal)
+                              }
+                              ariaLabel={`${t.studio.optionalSubsidy} ${t.studio.carWord} ${idx + 1}`}
+                              className="subsidy-input tabular-nums"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </Collapse>
+                  {/* Detailed Breakdown List */}
+                  <div className="breakdown-list">
                     {!isEnergyOnly && (
                       <>
-                        <span
-                          className="cost-seg"
-                          style={{
-                            width: `${srvW}%`,
-                            backgroundColor: color,
-                            opacity: 0.4,
-                          }}
-                          title={formatEur(res.totalServiceCost, 0, t.locale)}
-                        />
-                        <span
-                          className="cost-seg"
-                          style={{
-                            width: `${taxInsW}%`,
-                            backgroundColor: color,
-                            opacity: 0.22,
-                          }}
-                          title={formatEur(
-                            res.totalTaxCost + res.totalInsuranceCost,
-                            0,
-                            t.locale
-                          )}
-                        />
+                        <div className="breakdown-row">
+                          <span>
+                            {t.studio.depreciationLabel(
+                              100 - car.resalePct,
+                              res.effectiveSubsidy > 0
+                                ? t.studio.subsidyNote(
+                                    formatEur(res.effectiveSubsidy, 0, t.locale)
+                                  )
+                                : ''
+                            )}
+                          </span>
+                          <span className="tabular-nums">
+                            {formatEur(res.netDepreciation, 0, t.locale)}
+                          </span>
+                        </div>
+                        {res.wallboxCost > 0 && (
+                          <div className="breakdown-row">
+                            <span>{t.studio.oneTimeWallbox}</span>
+                            <span className="tabular-nums">
+                              {formatEur(res.wallboxCost, 0, t.locale)}
+                            </span>
+                          </div>
+                        )}
                       </>
                     )}
-                  </div>
-                </div>
 
-                {/* Editable Vehicle Spec Inputs */}
-                <div className="slot-inputs-grid">
-                  <div className="slot-input-subheading">
-                    {t.studio.groupConsumption}
-                  </div>
-                  {car.powertrain === 'hybrid' ? (
-                    <>
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
+                    {car.powertrain === 'hybrid' && res.hybridStats ? (
+                      <>
+                        <div className="breakdown-row">
                           <span>
-                            {t.studio.hybridFwName}{' '}
-                            <span className="nowrap-unit">(L/100 km)</span>
+                            {t.studio.fuelLine(
+                              res.hybridStats.fuelPer100Km.toFixed(1),
+                              formatEur(assumptions.gasolinePrice, 2, t.locale)
+                            )}
                           </span>
-                        </span>
-                        <NumericField
-                          min={0}
-                          max={25}
-                          decimals={1}
-                          value={car.hybridWeightedFuel}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'hybridWeightedFuel', nextVal)
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
+                          <span className="tabular-nums">
+                            {formatEur(res.totalFuelCost, 0, t.locale)}
+                          </span>
+                        </div>
+                        <div className="breakdown-row">
                           <span>
-                            {t.studio.hybridFcsName}{' '}
-                            <span className="nowrap-unit">(L/100 km)</span>
+                            {t.studio.electricityLine(
+                              res.hybridStats.elecWallPer100Km.toFixed(1),
+                              formatEur(blendedElecPrice, 2, t.locale)
+                            )}
                           </span>
-                        </span>
-                        <NumericField
-                          min={1}
-                          max={25}
-                          decimals={1}
-                          value={car.hybridDepletedFuel}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'hybridDepletedFuel', nextVal)
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
-                          <span>
-                            {t.studio.hybridRangeName}{' '}
-                            <span className="nowrap-unit">(km)</span>
+                          <span className="tabular-nums">
+                            {formatEur(res.totalElectricityCost, 0, t.locale)}
                           </span>
-                        </span>
-                        <NumericField
-                          min={5}
-                          max={250}
-                          decimals={0}
-                          value={car.hybridElectricRangeKm}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(
-                              idx,
-                              'hybridElectricRangeKm',
-                              nextVal
-                            )
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
-                          <span>
-                            {t.studio.hybridBatteryName}{' '}
-                            <span className="nowrap-unit">(kWh)</span>
-                          </span>
-                        </span>
-                        <NumericField
-                          min={1}
-                          max={60}
-                          decimals={1}
-                          value={car.hybridBatteryKwh}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'hybridBatteryKwh', nextVal)
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-                    </>
-                  ) : (
-                    <label className="slot-input-item">
-                      <span className="slot-input-label">
+                        </div>
+                      </>
+                    ) : (
+                      <div className="breakdown-row">
                         <span>
-                          {t.studio.combinedConsumptionName}{' '}
-                          <span className="nowrap-unit">
-                            ({meta.consumptionUnit})
-                          </span>
+                          {car.powertrain === 'electric'
+                            ? t.studio.electricityLine(
+                                res.billedConsumptionPer100Km.toFixed(1),
+                                formatEur(
+                                  getUnitPrice(car.powertrain, assumptions),
+                                  2,
+                                  t.locale
+                                )
+                              )
+                            : t.studio.fuelLine(
+                                car.consumption.toFixed(1),
+                                formatEur(
+                                  getUnitPrice(car.powertrain, assumptions),
+                                  2,
+                                  t.locale
+                                )
+                              )}
                         </span>
-                      </span>
-                      <NumericField
-                        min={1}
-                        max={40}
-                        decimals={1}
-                        value={car.consumption}
-                        onValueChange={(nextVal) =>
-                          updateSlotField(idx, 'consumption', nextVal)
-                        }
-                        className="slot-num-input tabular-nums"
-                      />
-                    </label>
-                  )}
-
-                  {!isEnergyOnly && (
-                    <>
-                      <div className="slot-input-subheading">
-                        {t.studio.groupPurchaseResale}
-                      </div>
-
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
-                          {t.studio.purchasePriceLabel}
+                        <span className="tabular-nums">
+                          {formatEur(res.totalVariableEnergyCost, 0, t.locale)}
                         </span>
-                        <NumericField
-                          min={1000}
-                          max={250000}
-                          decimals={0}
-                          value={car.purchasePrice}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'purchasePrice', nextVal)
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
-                          {t.studio.resaleLabel(draftAssumptions.years)}
-                        </span>
-                        <NumericField
-                          min={10}
-                          max={90}
-                          decimals={0}
-                          value={car.resalePct}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'resalePct', nextVal)
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-
-                      <div className="slot-input-subheading">
-                        {t.studio.groupYearlyCosts}
-                      </div>
-
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
-                          {t.studio.serviceYrLabel}
-                        </span>
-                        <NumericField
-                          min={0}
-                          max={5000}
-                          decimals={0}
-                          value={car.annualService}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'annualService', nextVal)
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
-                          {t.studio.roadTaxYrLabel}
-                        </span>
-                        <NumericField
-                          min={0}
-                          max={4000}
-                          decimals={0}
-                          value={car.annualTax}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'annualTax', nextVal)
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-
-                      <label className="slot-input-item">
-                        <span className="slot-input-label">
-                          {t.studio.insuranceYrLabel}
-                        </span>
-                        <NumericField
-                          min={0}
-                          max={6000}
-                          decimals={0}
-                          value={car.annualInsurance}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'annualInsurance', nextVal)
-                          }
-                          className="slot-num-input tabular-nums"
-                        />
-                      </label>
-                    </>
-                  )}
-                </div>
-
-                {car.powertrain === 'hybrid' && res.hybridStats && (
-                  <div className="hybrid-config-block">
-                    <span className="assumption-label">
-                      {t.studio.hybridTripLabel}
-                    </span>
-                    <div
-                      className="hybrid-trip-toggle"
-                      role="group"
-                      aria-label={t.studio.hybridTripLabel}
-                    >
-                      <button
-                        type="button"
-                        className={`horizon-btn${
-                          car.hybridTripProfile === 'short' ? ' is-active' : ''
-                        }`}
-                        onClick={() => updateSlotTripProfile(idx, 'short')}
-                      >
-                        {t.studio.hybridTripShort}
-                      </button>
-                      <button
-                        type="button"
-                        className={`horizon-btn${
-                          car.hybridTripProfile === 'long' ? ' is-active' : ''
-                        }`}
-                        onClick={() => updateSlotTripProfile(idx, 'long')}
-                      >
-                        {t.studio.hybridTripLong}
-                      </button>
-                    </div>
-                    <div className="hybrid-share-summary">
-                      <p className="hybrid-share-subnote">
-                        {t.studio.hybridOfficialNote(
-                          String(Math.round(res.hybridStats.uf * 100)),
-                          car.hybridTripProfile === 'long'
-                        )}
-                      </p>
-                      <dl className="hybrid-share-grid tabular-nums">
-                        <div className="hybrid-share-row">
-                          <dt>{t.studio.hybridShareElectricLabel}</dt>
-                          <dd>
-                            {Math.round(res.hybridStats.electricShareS * 100)}%
-                          </dd>
-                        </div>
-                        <div className="hybrid-share-row">
-                          <dt>{t.studio.hybridFuelUsedLabel}</dt>
-                          <dd>{res.hybridStats.fuelPer100Km.toFixed(1)} L/100 km</dd>
-                        </div>
-                        <div className="hybrid-share-row">
-                          <dt>{t.studio.hybridElecChargedLabel}</dt>
-                          <dd>
-                            {res.hybridStats.elecWallPer100Km.toFixed(1)} kWh/100 km
-                          </dd>
-                        </div>
-                      </dl>
-                    </div>
-                  </div>
-                )}
-
-                {/* Uniform Subsidy Slot across all columns (Hybrid & Electric active, Gasoline/Diesel spacer) */}
-                {!isEnergyOnly && (
-                  <div className="subsidy-slot">
-                    {(car.powertrain === 'hybrid' ||
-                      car.powertrain === 'electric') && (
-                      <div className="subsidy-row">
-                        <label className="subsidy-toggle">
-                          <input
-                            type="checkbox"
-                            checked={car.subsidyEnabled}
-                            onChange={() => toggleSlotSubsidy(idx)}
-                          />
-                          <span>{t.studio.optionalSubsidy}</span>
-                        </label>
-                        <NumericField
-                          min={0}
-                          max={25000}
-                          decimals={0}
-                          disabled={!car.subsidyEnabled}
-                          value={car.subsidyAmount}
-                          onValueChange={(nextVal) =>
-                            updateSlotField(idx, 'subsidyAmount', nextVal)
-                          }
-                          ariaLabel={`${t.studio.optionalSubsidy} ${t.studio.carWord} ${idx + 1}`}
-                          className="subsidy-input tabular-nums"
-                        />
                       </div>
                     )}
-                  </div>
-                )}
 
-                {/* Detailed Breakdown List */}
-                <div className="breakdown-list">
-                  {!isEnergyOnly && (
-                    <>
+                    {res.totalFixedChargingFee > 0 && (
                       <div className="breakdown-row">
                         <span>
-                          {t.studio.depreciationLabel(
-                            100 - effResalePct,
-                            res.effectiveSubsidy > 0
-                              ? t.studio.subsidyNote(
-                                  formatEur(res.effectiveSubsidy, 0, t.locale)
-                                )
-                              : ''
+                          {t.studio.fixedChargingFeeLine(
+                            formatEur(
+                              assumptions.monthlyChargingFee,
+                              0,
+                              t.locale
+                            )
                           )}
                         </span>
                         <span className="tabular-nums">
-                          {formatEur(res.netDepreciation, 0, t.locale)}
+                          {formatEur(res.totalFixedChargingFee, 0, t.locale)}
                         </span>
                       </div>
-                      {res.wallboxCost > 0 && (
+                    )}
+
+                    {!isEnergyOnly && (
+                      <>
                         <div className="breakdown-row">
-                          <span>{t.studio.oneTimeWallbox}</span>
+                          <span>
+                            {t.studio.maintenanceLine(assumptions.years)}
+                          </span>
                           <span className="tabular-nums">
-                            {formatEur(res.wallboxCost, 0, t.locale)}
+                            {formatEur(res.totalServiceCost, 0, t.locale)}
                           </span>
                         </div>
-                      )}
-                    </>
-                  )}
+                        <div className="breakdown-row">
+                          <span>{t.studio.roadTaxLine(assumptions.years)}</span>
+                          <span className="tabular-nums">
+                            {formatEur(res.totalTaxCost, 0, t.locale)}
+                          </span>
+                        </div>
+                        <div className="breakdown-row">
+                          <span>
+                            {t.studio.insuranceLine(assumptions.years)}
+                          </span>
+                          <span className="tabular-nums">
+                            {formatEur(res.totalInsuranceCost, 0, t.locale)}
+                          </span>
+                        </div>
+                      </>
+                    )}
 
-                  {car.powertrain === 'hybrid' && res.hybridStats ? (
-                    <>
-                      <div className="breakdown-row">
-                        <span>
-                          {t.studio.fuelLine(
-                            res.hybridStats.fuelPer100Km.toFixed(1),
-                            formatEur(assumptions.gasolinePrice, 2, t.locale)
-                          )}
-                        </span>
-                        <span className="tabular-nums">
-                          {formatEur(res.totalFuelCost, 0, t.locale)}
-                        </span>
-                      </div>
-                      <div className="breakdown-row">
-                        <span>
-                          {t.studio.electricityLine(
-                            res.hybridStats.elecWallPer100Km.toFixed(1),
-                            formatEur(blendedElecPrice, 2, t.locale)
-                          )}
-                        </span>
-                        <span className="tabular-nums">
-                          {formatEur(res.totalElectricityCost, 0, t.locale)}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="breakdown-row">
-                      <span>
-                        {car.powertrain === 'electric'
-                          ? t.studio.electricityLine(
-                              res.billedConsumptionPer100Km.toFixed(1),
-                              formatEur(
-                                getUnitPrice(car.powertrain, assumptions),
-                                2,
-                                t.locale
-                              )
-                            )
-                          : t.studio.fuelLine(
-                              car.consumption.toFixed(1),
-                              formatEur(
-                                getUnitPrice(car.powertrain, assumptions),
-                                2,
-                                t.locale
-                              )
-                            )}
-                      </span>
+                    <div className="breakdown-row breakdown-row-muted">
+                      <span>{t.studio.co2PerYr}</span>
                       <span className="tabular-nums">
-                        {formatEur(res.totalVariableEnergyCost, 0, t.locale)}
+                        {Math.round(res.annualCo2Kg).toLocaleString(t.locale)}{' '}
+                        kg
                       </span>
                     </div>
-                  )}
-
-                  {res.totalFixedChargingFee > 0 && (
-                    <div className="breakdown-row">
-                      <span>
-                        {t.studio.fixedChargingFeeLine(
-                          formatEur(
-                            assumptions.monthlyChargingFee,
-                            0,
-                            t.locale
-                          )
-                        )}
-                      </span>
-                      <span className="tabular-nums">
-                        {formatEur(res.totalFixedChargingFee, 0, t.locale)}
-                      </span>
-                    </div>
-                  )}
-
-                  {!isEnergyOnly && (
-                    <>
-                      <div className="breakdown-row">
-                        <span>
-                          {t.studio.maintenanceLine(assumptions.years)}
-                        </span>
-                        <span className="tabular-nums">
-                          {formatEur(res.totalServiceCost, 0, t.locale)}
-                        </span>
-                      </div>
-                      <div className="breakdown-row">
-                        <span>{t.studio.roadTaxLine(assumptions.years)}</span>
-                        <span className="tabular-nums">
-                          {formatEur(res.totalTaxCost, 0, t.locale)}
-                        </span>
-                      </div>
-                      <div className="breakdown-row">
-                        <span>
-                          {t.studio.insuranceLine(assumptions.years)}
-                        </span>
-                        <span className="tabular-nums">
-                          {formatEur(res.totalInsuranceCost, 0, t.locale)}
-                        </span>
-                      </div>
-                    </>
-                  )}
-
-                  <div className="breakdown-row breakdown-row-muted">
-                    <span>{t.studio.co2PerYr}</span>
-                    <span className="tabular-nums">
-                      {Math.round(res.annualCo2Kg).toLocaleString(t.locale)} kg
-                    </span>
                   </div>
-                </div>
-              </article>
-            );
-          })}
+                </article>
+              );
+            })}
           </div>
         </div>
 
         {/* Comparison Winner Banner placed directly below the 2 or 3 vehicle columns */}
-        <div
-          className="winner-banner"
-          style={{ borderColor: bestAccent }}
-          aria-live="polite"
-        >
+        <div className="winner-banner" style={{ borderColor: bestAccent }}>
           <div className="winner-banner-left">
             <span className="winner-kicker" style={{ color: bestAccent }}>
               {t.studio.winnerKicker} ·{' '}
@@ -3347,17 +3466,21 @@ export function ComparisonStudio({
 
           <div className="winner-banner-stats">
             <div className="winner-stat">
-              <span className="winner-stat-val tabular-nums">
-                {formatEur(bestRes.activeMonthly, 0, t.locale)}
-              </span>
+              <AnimatedNumber
+                value={bestRes.activeMonthly}
+                format={(v) => formatEur(v, 0, t.locale)}
+                className="winner-stat-val tabular-nums"
+              />
               <span className="winner-stat-label">
                 {t.studio.winnerPerMonth}
               </span>
             </div>
             <div className="winner-stat">
-              <span className="winner-stat-val tabular-nums">
-                {formatEur(bestRes.activePerKm, 2, t.locale)}
-              </span>
+              <AnimatedNumber
+                value={bestRes.activePerKm}
+                format={(v) => formatEur(v, 2, t.locale)}
+                className="winner-stat-val tabular-nums"
+              />
               <span className="winner-stat-label">{t.studio.winnerPerKm}</span>
             </div>
             {hasElectric && (
@@ -3371,6 +3494,24 @@ export function ComparisonStudio({
               </div>
             )}
           </div>
+        </div>
+
+        <div className="results-extras">
+          <SavingsLinks
+            lang={lang}
+            locale={t.locale}
+            country={selectedCountry}
+            annualInsurance={isEnergyOnly ? null : bestCar.annualInsurance}
+            homeKwhPrice={
+              (hasElectric || hasActiveHybrid) && assumptions.homeAcShare > 0
+                ? assumptions.homeAcPrice
+                : null
+            }
+            wallboxCost={
+              hasAnyWallboxBuy && !isEnergyOnly ? assumptions.wallboxCost : null
+            }
+          />
+          <ShareButton lang={lang} query={shareQuery} />
         </div>
 
         {/* Summary + Interactive Cumulative Chart */}
@@ -3407,9 +3548,11 @@ export function ComparisonStudio({
 
             <div className="insight-legend-rows">
               <div className="insight-stat">
-                <span className="insight-stat-val tabular-nums">
-                  {formatEur(bestRes.activeMonthly, 0, t.locale)}
-                </span>
+                <AnimatedNumber
+                  value={bestRes.activeMonthly}
+                  format={(v) => formatEur(v, 0, t.locale)}
+                  className="insight-stat-val tabular-nums"
+                />
                 <span className="insight-stat-label">
                   {isEnergyOnly
                     ? t.studio.lowestMonthlyEnergy
@@ -3418,9 +3561,11 @@ export function ComparisonStudio({
                 </span>
               </div>
               <div className="insight-stat">
-                <span className="insight-stat-val tabular-nums">
-                  {formatEur(minEnergyCost / assumptions.years, 0, t.locale)}
-                </span>
+                <AnimatedNumber
+                  value={minEnergyCost / assumptions.years}
+                  format={(v) => formatEur(v, 0, t.locale)}
+                  className="insight-stat-val tabular-nums"
+                />
                 <span className="insight-stat-label">
                   {t.studio.lowestAnnualEnergy}
                 </span>
@@ -3860,13 +4005,13 @@ export function ComparisonStudio({
               <div className="sim-energy-head-right">
                 <span className="blended-rate-note tabular-nums">
                   {t.studio.avgPrefix}{' '}
-                  {formatEur(draftSimBlendedElecPrice, 3, t.locale)}/kWh
+                  {formatEur(simBlendedElecPrice, 3, t.locale)}/kWh
                 </span>
                 <button
                   type="button"
-                  disabled={!isSimModified}
+                  disabled={!hasActiveSimulation}
                   className={`reset-link sim-reset-btn${
-                    isSimModified ? '' : ' is-synced'
+                    hasActiveSimulation ? '' : ' is-synced'
                   }`}
                   onClick={() => {
                     const resetRates = extractScenarioRates(
@@ -3874,7 +4019,6 @@ export function ComparisonStudio({
                       activeCars
                     );
                     setSimCustomMixMode(customMixMode);
-                    setDraftSimRates(resetRates);
                     setSimRates(resetRates);
                   }}
                 >
@@ -3893,8 +4037,8 @@ export function ComparisonStudio({
                   {t.studio.simChangeOilBtn}
                 </span>
                 <span className="sim-trigger-meta tabular-nums">
-                  €{draftSimRates.gasolinePrice.toFixed(2)} / €
-                  {draftSimRates.dieselPrice.toFixed(2)}/L
+                  €{simRates.gasolinePrice.toFixed(2)} / €
+                  {simRates.dieselPrice.toFixed(2)}/L
                 </span>
               </button>
 
@@ -3907,12 +4051,11 @@ export function ComparisonStudio({
                   {t.studio.simChangeChargingBtn}
                 </span>
                 <span className="sim-trigger-meta tabular-nums">
-                  €{draftSimBlendedElecPrice.toFixed(3)}/kWh ·{' '}
-                  {draftSimRates.homeAcShare}/{draftSimRates.publicAcShare}/
-                  {draftSimRates.publicDcShare}%
+                  €{simBlendedElecPrice.toFixed(3)}/kWh · {simRates.homeAcShare}
+                  /{simRates.publicAcShare}/{simRates.publicDcShare}%
                   {hasActiveHybrid &&
                     ` · ${
-                      (draftSimRates.hybridTripProfile ?? 'short') === 'long'
+                      (simRates.hybridTripProfile ?? 'short') === 'long'
                         ? t.studio.hybridTripLong
                         : t.studio.hybridTripShort
                     }`}
@@ -3931,7 +4074,7 @@ export function ComparisonStudio({
                   <span className="sim-trigger-meta tabular-nums">
                     {activeCars
                       .map((car) => {
-                        const ov = draftSimRates.tcoBySlot?.[car.slotId];
+                        const ov = simRates.tcoBySlot?.[car.slotId];
                         const price = ov ? ov.purchasePrice : car.purchasePrice;
                         const resale = ov ? ov.resalePct : car.resalePct;
                         return `${t.powertrains[car.powertrain].shortLabel} ${formatEur(price, 0, t.locale)} (${resale}%)`;
@@ -3943,36 +4086,17 @@ export function ComparisonStudio({
             </div>
 
             <div className="assumptions-calc-bar sim-calc-bar">
-              <span
-                className={`calc-status-note${
-                  hasPendingSim ? ' is-pending' : ''
-                }`}
-              >
-                <span className="calc-status-dot" aria-hidden="true" />
-                {hasPendingSim
-                  ? t.studio.simPendingNote
-                  : t.studio.simSyncedNote}
-              </span>
+              <span className="calc-status-note">{copy.live.simHint}</span>
               <div className="sim-calc-actions">
                 <button
                   type="button"
                   disabled={
-                    savedScenarios.length >= MAX_SAVED_SCENARIOS &&
-                    !draftMatchesSaved
+                    savedScenarios.length >= MAX_SAVED_SCENARIOS && !isSimSaved
                   }
                   className="btn btn-secondary sim-save-btn"
                   onClick={handleSaveScenario}
                 >
                   {t.studio.simSaveBtn}
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-primary calculate-btn${
-                    hasPendingSim ? ' is-pending' : ''
-                  }`}
-                  onClick={handleSimCalculate}
-                >
-                  {t.studio.calculateBtn}
                 </button>
               </div>
             </div>
@@ -4003,7 +4127,7 @@ export function ComparisonStudio({
                     });
                     const isLoaded = areScenarioRatesEqual(
                       sc.rates,
-                      draftSimRates,
+                      simRates,
                       sensitivityCars,
                       includeTcoScenario
                     );
@@ -4256,9 +4380,9 @@ export function ComparisonStudio({
                         min={0.5}
                         max={4.0}
                         decimals={2}
-                        value={draftSimRates.gasolinePrice}
+                        value={simRates.gasolinePrice}
                         onValueChange={(nextVal) =>
-                          setDraftSimRates((prev) => ({
+                          setSimRates((prev) => ({
                             ...prev,
                             gasolinePrice: nextVal,
                           }))
@@ -4275,9 +4399,9 @@ export function ComparisonStudio({
                         min={0.5}
                         max={4.0}
                         decimals={2}
-                        value={draftSimRates.dieselPrice}
+                        value={simRates.dieselPrice}
                         onValueChange={(nextVal) =>
-                          setDraftSimRates((prev) => ({
+                          setSimRates((prev) => ({
                             ...prev,
                             dieselPrice: nextVal,
                           }))
@@ -4293,7 +4417,7 @@ export function ComparisonStudio({
                     <div className="charging-group-head">
                       <span className="charging-group-title">
                         {t.studio.avgPrefix}{' '}
-                        {formatEur(draftSimBlendedElecPrice, 3, t.locale)}/kWh
+                        {formatEur(simBlendedElecPrice, 3, t.locale)}/kWh
                       </span>
                       <div className="charging-mix-presets">
                         <div
@@ -4366,7 +4490,7 @@ export function ComparisonStudio({
                               min={0}
                               max={100}
                               decimals={0}
-                              value={draftSimRates.homeAcShare}
+                              value={simRates.homeAcShare}
                               onValueChange={(nextVal) =>
                                 updateSimChargingShare('homeAcShare', nextVal)
                               }
@@ -4382,9 +4506,9 @@ export function ComparisonStudio({
                             min={0.05}
                             max={1.5}
                             decimals={2}
-                            value={draftSimRates.homeAcPrice}
+                            value={simRates.homeAcPrice}
                             onValueChange={(nextVal) =>
-                              setDraftSimRates((prev) => ({
+                              setSimRates((prev) => ({
                                 ...prev,
                                 homeAcPrice: nextVal,
                               }))
@@ -4397,7 +4521,7 @@ export function ComparisonStudio({
                             min={0}
                             max={100}
                             step={simCustomMixMode ? 1 : 5}
-                            value={draftSimRates.homeAcShare}
+                            value={simRates.homeAcShare}
                             onChange={(e) =>
                               updateSimChargingShare(
                                 'homeAcShare',
@@ -4423,7 +4547,7 @@ export function ComparisonStudio({
                               min={0}
                               max={100}
                               decimals={0}
-                              value={draftSimRates.publicAcShare}
+                              value={simRates.publicAcShare}
                               onValueChange={(nextVal) =>
                                 updateSimChargingShare('publicAcShare', nextVal)
                               }
@@ -4439,9 +4563,9 @@ export function ComparisonStudio({
                             min={0.05}
                             max={1.5}
                             decimals={2}
-                            value={draftSimRates.publicAcPrice}
+                            value={simRates.publicAcPrice}
                             onValueChange={(nextVal) =>
-                              setDraftSimRates((prev) => ({
+                              setSimRates((prev) => ({
                                 ...prev,
                                 publicAcPrice: nextVal,
                               }))
@@ -4454,7 +4578,7 @@ export function ComparisonStudio({
                             min={0}
                             max={100}
                             step={simCustomMixMode ? 1 : 5}
-                            value={draftSimRates.publicAcShare}
+                            value={simRates.publicAcShare}
                             onChange={(e) =>
                               updateSimChargingShare(
                                 'publicAcShare',
@@ -4480,7 +4604,7 @@ export function ComparisonStudio({
                               min={0}
                               max={100}
                               decimals={0}
-                              value={draftSimRates.publicDcShare}
+                              value={simRates.publicDcShare}
                               onValueChange={(nextVal) =>
                                 updateSimChargingShare('publicDcShare', nextVal)
                               }
@@ -4496,9 +4620,9 @@ export function ComparisonStudio({
                             min={0.05}
                             max={2.0}
                             decimals={2}
-                            value={draftSimRates.publicDcPrice}
+                            value={simRates.publicDcPrice}
                             onValueChange={(nextVal) =>
-                              setDraftSimRates((prev) => ({
+                              setSimRates((prev) => ({
                                 ...prev,
                                 publicDcPrice: nextVal,
                               }))
@@ -4511,7 +4635,7 @@ export function ComparisonStudio({
                             min={0}
                             max={100}
                             step={simCustomMixMode ? 1 : 5}
-                            value={draftSimRates.publicDcShare}
+                            value={simRates.publicDcShare}
                             onChange={(e) =>
                               updateSimChargingShare(
                                 'publicDcShare',
@@ -4538,13 +4662,13 @@ export function ComparisonStudio({
                           <button
                             type="button"
                             className={`horizon-btn${
-                              (draftSimRates.hybridTripProfile ?? 'short') ===
+                              (simRates.hybridTripProfile ?? 'short') ===
                               'short'
                                 ? ' is-active'
                                 : ''
                             }`}
                             onClick={() =>
-                              setDraftSimRates((prev) => ({
+                              setSimRates((prev) => ({
                                 ...prev,
                                 hybridTripProfile: 'short',
                               }))
@@ -4555,12 +4679,12 @@ export function ComparisonStudio({
                           <button
                             type="button"
                             className={`horizon-btn${
-                              draftSimRates.hybridTripProfile === 'long'
+                              simRates.hybridTripProfile === 'long'
                                 ? ' is-active'
                                 : ''
                             }`}
                             onClick={() =>
-                              setDraftSimRates((prev) => ({
+                              setSimRates((prev) => ({
                                 ...prev,
                                 hybridTripProfile: 'long',
                               }))
@@ -4577,8 +4701,10 @@ export function ComparisonStudio({
                 {simDialog === 'tco' && !isEnergyOnly && (
                   <div className="sim-tco-cars-grid">
                     {activeCars.map((car, idx) => {
-                      const ov = draftSimRates.tcoBySlot?.[car.slotId];
-                      const curPrice = ov ? ov.purchasePrice : car.purchasePrice;
+                      const ov = simRates.tcoBySlot?.[car.slotId];
+                      const curPrice = ov
+                        ? ov.purchasePrice
+                        : car.purchasePrice;
                       const curResale = ov ? ov.resalePct : car.resalePct;
                       const color = isDark
                         ? POWERTRAIN_META[car.powertrain].darkColor
@@ -4608,7 +4734,7 @@ export function ComparisonStudio({
                                 decimals={0}
                                 value={curPrice}
                                 onValueChange={(nextVal) =>
-                                  setDraftSimRates((prev) => ({
+                                  setSimRates((prev) => ({
                                     ...prev,
                                     tcoBySlot: {
                                       ...(prev.tcoBySlot ??
@@ -4634,7 +4760,7 @@ export function ComparisonStudio({
                                 decimals={0}
                                 value={curResale}
                                 onValueChange={(nextVal) =>
-                                  setDraftSimRates((prev) => ({
+                                  setSimRates((prev) => ({
                                     ...prev,
                                     tcoBySlot: {
                                       ...(prev.tcoBySlot ??
@@ -4660,17 +4786,16 @@ export function ComparisonStudio({
               <div className="sim-modal-foot">
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setSimDialog(null)}
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setSimDialog(null);
+                    simChartRef.current?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    });
+                  }}
                 >
                   {t.studio.simDialogDone}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary calculate-btn"
-                  onClick={handleSimCalculate}
-                >
-                  {t.studio.calculateBtn}
                 </button>
               </div>
             </div>

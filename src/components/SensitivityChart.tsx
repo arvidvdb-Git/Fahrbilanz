@@ -604,39 +604,44 @@ export function SensitivityChart({
         />
 
         {/* Cost Lines across swept variable */}
-        {lines.map((line, idx) => {
-          const car = cars[idx];
-          const meta = POWERTRAIN_META[car.powertrain];
-          const color = isDark ? meta.darkColor : meta.color;
-          const x1 = xForVal(xMin);
-          const y1 = yForVal(line.evalAt(xMin));
-          const x2 = xForVal(xMax);
-          const y2 = yForVal(line.evalAt(xMax));
+        <g
+          key={`${mode}-${comparisonMode}-${cars.map((c) => c.powertrain).join('-')}`}
+          className="chart-draw"
+        >
+          {lines.map((line, idx) => {
+            const car = cars[idx];
+            const meta = POWERTRAIN_META[car.powertrain];
+            const color = isDark ? meta.darkColor : meta.color;
+            const x1 = xForVal(xMin);
+            const y1 = yForVal(line.evalAt(xMin));
+            const x2 = xForVal(xMax);
+            const y2 = yForVal(line.evalAt(xMax));
 
-          return (
-            <g key={line.slotId} pointerEvents="none">
-              <line
-                x1={x1}
-                y1={y1}
-                x2={x2}
-                y2={y2}
-                stroke={color}
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeDasharray={idx === 2 ? '7 4' : undefined}
-              />
-              <circle
-                cx={x1}
-                cy={y1}
-                r="3.5"
-                fill="var(--bg)"
-                stroke={color}
-                strokeWidth="2"
-              />
-              <circle cx={x2} cy={y2} r="3.5" fill={color} />
-            </g>
-          );
-        })}
+            return (
+              <g key={line.slotId} pointerEvents="none">
+                <line
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke={color}
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeDasharray={idx === 2 ? '7 4' : undefined}
+                />
+                <circle
+                  cx={x1}
+                  cy={y1}
+                  r="3.5"
+                  fill="var(--bg)"
+                  stroke={color}
+                  strokeWidth="2"
+                />
+                <circle cx={x2} cy={y2} r="3.5" fill={color} />
+              </g>
+            );
+          })}
+        </g>
 
         {/* Prominent Vertical Breaking Lines + Non-Overlapping Upper Badges */}
         {switchPlacements.map(({ sw, bx, by, badge }, sIdx) => (

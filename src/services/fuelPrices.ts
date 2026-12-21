@@ -15,41 +15,7 @@ export interface LiveFuelFeed {
     petrolPrice: number;
     dieselPrice: number;
   };
-  detectedCountryCode: string;
 }
-
-const TIMEZONE_TO_COUNTRY: Record<string, string> = {
-  'Europe/Berlin': 'DE',
-  'Europe/Busingen': 'DE',
-  'Europe/Amsterdam': 'NL',
-  'Europe/Paris': 'FR',
-  'Europe/Brussels': 'BE',
-  'Europe/Vienna': 'AT',
-  'Europe/Luxembourg': 'LU',
-  'Europe/Madrid': 'ES',
-  'Europe/Rome': 'IT',
-  'Europe/Lisbon': 'PT',
-  'Europe/Dublin': 'IE',
-  'Europe/Copenhagen': 'DK',
-  'Europe/Stockholm': 'SE',
-  'Europe/Helsinki': 'FI',
-  'Europe/Warsaw': 'PL',
-  'Europe/Prague': 'CZ',
-  'Europe/Budapest': 'HU',
-  'Europe/Athens': 'GR',
-  'Europe/Bucharest': 'RO',
-  'Europe/Sofia': 'BG',
-  'Europe/Zagreb': 'HR',
-  'Europe/Ljubljana': 'SI',
-  'Europe/Bratislava': 'SK',
-  'Europe/Tallinn': 'EE',
-  'Europe/Riga': 'LV',
-  'Europe/Vilnius': 'LT',
-  'Europe/Malta': 'MT',
-  'Europe/Nicosia': 'CY',
-  'Europe/London': 'GB',
-  'Atlantic/Reykjavik': 'IS',
-};
 
 const EUROPEAN_COUNTRY_NAMES: Record<string, string> = {
   AT: 'Austria',
@@ -82,63 +48,6 @@ const EUROPEAN_COUNTRY_NAMES: Record<string, string> = {
   SI: 'Slovenia',
   SK: 'Slovakia',
 };
-
-function inferCountryFromBrowser(): string {
-  try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (tz && TIMEZONE_TO_COUNTRY[tz]) {
-      return TIMEZONE_TO_COUNTRY[tz];
-    }
-    const langParts = (navigator.language || '').split('-');
-    if (langParts.length >= 2) {
-      return langParts[1].toUpperCase();
-    }
-  } catch {
-    // Ignore restricted environments
-  }
-  return 'EU';
-}
-
-async function detectVisitorCountryCode(): Promise<string> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 3500);
-
-  try {
-    const res = await fetch('https://get.geojs.io/v1/ip/country.json', {
-      signal: controller.signal,
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { country?: string };
-      if (data.country && typeof data.country === 'string') {
-        return data.country.toUpperCase();
-      }
-    }
-  } catch {
-    // Fall through to secondary endpoint
-  } finally {
-    window.clearTimeout(timer);
-  }
-
-  const controller2 = new AbortController();
-  const timer2 = window.setTimeout(() => controller2.abort(), 3000);
-  try {
-    const res = await fetch('https://api.country.is/', {
-      signal: controller2.signal,
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { country?: string };
-      if (data.country && typeof data.country === 'string') {
-        return data.country.toUpperCase();
-      }
-    }
-  } catch {
-    // Fall back to timezone/locale inference
-  } finally {
-    window.clearTimeout(timer2);
-  }
-
-  return inferCountryFromBrowser();
-}
 
 interface FuelPricesEuFuelEntry {
   avg?: number;
@@ -189,12 +98,9 @@ export async function fetchLiveFuelFeed(): Promise<LiveFuelFeed | null> {
   const timer = window.setTimeout(() => controller.abort(), 5500);
 
   try {
-    const [serverRes, detectedCode] = await Promise.all([
-      fetch('/api/v1/fuel-prices', { signal: controller.signal }).catch(
-        () => null
-      ),
-      detectVisitorCountryCode(),
-    ]);
+    const serverRes = await fetch('/api/v1/fuel-prices', {
+      signal: controller.signal,
+    }).catch(() => null);
 
     if (serverRes && serverRes.ok) {
       const serverData = (await serverRes.json()) as {
@@ -208,15 +114,11 @@ export async function fetchLiveFuelFeed(): Promise<LiveFuelFeed | null> {
         serverData.countries.length > 0 &&
         serverData.euAverage
       ) {
-        const matched = serverData.countries.some(
-          (c) => c.countryCode === detectedCode
-        );
         return {
           bulletinDate: serverData.bulletinDate || '',
           dataSource: serverData.dataSource || 'EC Weekly Oil Bulletin',
           countries: serverData.countries,
           euAverage: serverData.euAverage,
-          detectedCountryCode: matched ? detectedCode : 'EU',
         };
       }
     }
@@ -315,8 +217,6 @@ export async function fetchLiveFuelFeed(): Promise<LiveFuelFeed | null> {
           : euAverageFallback.dieselPrice,
     };
 
-    const matched = countries.some((c) => c.countryCode === detectedCode);
-
     return {
       bulletinDate: latestDailyDate || fallbackDate || '',
       dataSource: hasDailyUpdates
@@ -324,7 +224,6 @@ export async function fetchLiveFuelFeed(): Promise<LiveFuelFeed | null> {
         : 'EC Weekly Oil Bulletin',
       countries,
       euAverage,
-      detectedCountryCode: matched ? detectedCode : 'EU',
     };
   } catch {
     return null;

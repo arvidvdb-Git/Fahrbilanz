@@ -463,7 +463,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       title: 'Privacy Notice',
       lead: 'Fahrbilanz is built as a stateless client-side simulation tool. No personal data are saved, used, tracked, or given to third parties by the application.',
       backBtn: 'Back to Calculator',
-      updated: 'Effective November 2026 · GDPR Information',
+      updated: 'Effective December 2026 · GDPR Information',
       cards: [
         {
           title: '1. Data Controller & Contact',
@@ -471,7 +471,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         },
         {
           title: '2. Zero Simulator Data Saved or Sold',
-          body: 'All vehicle selections, annual mileage entries, charging tariffs, and cost calculations execute exclusively in memory inside your browser. We do not collect, log, store, profile, or share calculator inputs with third parties or advertisers.',
+          body: 'All vehicle selections, annual mileage entries, charging tariffs, and cost calculations execute exclusively in memory inside your browser. We do not collect, log, store, profile, or share calculator inputs with third parties or advertisers. Changed settings are kept in the page address so you can reload or share a comparison; when you open such a link, that address reaches our server as described in section 3.',
         },
         {
           title: '3. Hosting & Server Access Logs (Art. 6(1)(f) GDPR)',
@@ -488,6 +488,10 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         {
           title: '6. Your GDPR Rights',
           body: 'Under the EU GDPR (Art. 15–22 & Art. 77), you have the right to request information, rectification, erasure, or restriction regarding any personal data processed by server infrastructure, and to lodge a complaint with a national supervisory authority. Contact: arvidvdbwbs@gmail.com.',
+        },
+        {
+          title: '7. Partner Links',
+          body: 'Links labelled "Ad" lead to partners such as Verivox or Elli through the affiliate network Awin (AWIN AG). No partner content is loaded on this site. Only when you click such a link does your browser connect to Awin and the partner, who may process your IP address and set cookies to attribute a purchase. We may receive a commission; calculation results are not affected.',
         },
       ],
     },
@@ -928,7 +932,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       title: 'Datenschutzerklärung',
       lead: 'Fahrbilanz arbeitet als reine Browser-Simulation. Durch die Anwendung selbst werden keinerlei personenbezogene Daten gespeichert, ausgewertet oder an Dritte weitergegeben.',
       backBtn: 'Zurück zum Rechner',
-      updated: 'Stand November 2026 · DSGVO-Hinweise',
+      updated: 'Stand Dezember 2026 · DSGVO-Hinweise',
       cards: [
         {
           title: '1. Verantwortlicher & Kontakt',
@@ -936,7 +940,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         },
         {
           title: '2. Keine Speicherung Ihrer Rechner-Eingaben',
-          body: 'Alle Fahrzeugdaten, Jahreskilometer, Ladetarife und Berechnungen verbleiben ausschließlich im Arbeitsspeicher Ihres Browsers. Es werden keine Konten, Profile oder Nutzungsstatistiken gespeichert oder verkauft.',
+          body: 'Alle Fahrzeugdaten, Jahreskilometer, Ladetarife und Berechnungen verbleiben ausschließlich im Arbeitsspeicher Ihres Browsers. Es werden keine Konten, Profile oder Nutzungsstatistiken gespeichert oder verkauft. Geänderte Einstellungen stehen in der Seitenadresse, damit Sie einen Vergleich neu laden oder teilen können; beim Öffnen eines solchen Links erreicht diese Adresse unseren Server wie in Abschnitt 3 beschrieben.',
         },
         {
           title: '3. Hosting & Server-Logfiles (Art. 6 Abs. 1 lit. f DSGVO)',
@@ -953,6 +957,10 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         {
           title: '6. Ihre Rechte nach der DSGVO',
           body: 'Sie haben nach Art. 15–22 sowie Art. 77 DSGVO das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung sowie auf Beschwerde bei einer Datenschutz-Aufsichtsbehörde. Kontakt: arvidvdbwbs@gmail.com.',
+        },
+        {
+          title: '7. Partnerlinks',
+          body: 'Mit „Anzeige“ gekennzeichnete Links führen über das Affiliate-Netzwerk Awin (AWIN AG) zu Partnern wie Verivox oder Elli. Auf dieser Website werden keine Partnerinhalte geladen. Erst wenn Sie einen solchen Link anklicken, verbindet sich Ihr Browser mit Awin und dem Partner; diese können Ihre IP-Adresse verarbeiten und Cookies setzen, um einen Abschluss zuzuordnen. Wir erhalten ggf. eine Provision; die Berechnungsergebnisse bleiben davon unberührt.',
         },
       ],
     },
@@ -1390,7 +1398,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       title: 'Privacyverklaring',
       lead: 'Fahrbilanz werkt volledig lokaal in uw browser. Er worden door de calculator zelf geen persoonlijke gegevens opgeslagen, gebruikt of gedeeld met derden.',
       backBtn: 'Terug naar calculator',
-      updated: 'Versie november 2026 · AVG-informatie',
+      updated: 'Versie december 2026 · AVG-informatie',
       cards: [
         {
           title: '1. Verwerkingsverantwoordelijke',
@@ -1398,7 +1406,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         },
         {
           title: '2. Geen opslag van uw rekeninvoer',
-          body: 'Alle voertuigkeuzes, kilometers, tarieven en berekeningen blijven uitsluitend lokaal in het geheugen van uw browser. Wij slaan geen invoer of profielen op en delen niets met derden.',
+          body: 'Alle voertuigkeuzes, kilometers, tarieven en berekeningen blijven uitsluitend lokaal in het geheugen van uw browser. Wij slaan geen invoer of profielen op en delen niets met derden. Gewijzigde instellingen staan in het paginaadres, zodat u een vergelijking opnieuw kunt laden of delen; bij het openen van zo’n link bereikt dat adres onze server zoals beschreven in punt 3.',
         },
         {
           title: '3. Hosting & Serverlogs (Art. 6 lid 1 sub f AVG)',
@@ -1415,6 +1423,10 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         {
           title: '6. Uw rechten onder de AVG',
           body: 'Op grond van de AVG (art. 15–22 en art. 77) heeft u recht op inzage, rectificatie, wissing, beperking van verwerking en het indienen van een klacht bij de Autoriteit Persoonsgegevens. Contact: arvidvdbwbs@gmail.com.',
+        },
+        {
+          title: '7. Partnerlinks',
+          body: 'Links met het label "Advertentie" leiden via het affiliatenetwerk Awin (AWIN AG) naar partners zoals Verivox of Elli. Op deze website wordt geen inhoud van partners geladen. Pas wanneer u op zo’n link klikt, maakt uw browser verbinding met Awin en de partner; zij kunnen uw IP-adres verwerken en cookies plaatsen om een aankoop toe te wijzen. Wij ontvangen mogelijk een commissie; die heeft geen invloed op de resultaten.',
         },
       ],
     },
@@ -1852,7 +1864,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       title: 'Politique de Confidentialité',
       lead: 'Fahrbilanz fonctionne localement dans votre navigateur. Aucune donnée personnelle n’est enregistrée, utilisée ni transmise à des tiers par l’outil.',
       backBtn: 'Retour au comparateur',
-      updated: 'Édition novembre 2026 · Informations RGPD',
+      updated: 'Édition décembre 2026 · Informations RGPD',
       cards: [
         {
           title: '1. Responsable du traitement',
@@ -1860,7 +1872,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         },
         {
           title: '2. Aucune donnée de simulation conservée',
-          body: 'Vos choix de véhicules, kilométrages et tarifs sont calculés uniquement dans la mémoire de votre navigateur. Aucun profil, historique ou compte utilisateur n’est enregistré ni vendu à des tiers.',
+          body: 'Vos choix de véhicules, kilométrages et tarifs sont calculés uniquement dans la mémoire de votre navigateur. Aucun profil, historique ou compte utilisateur n’est enregistré ni vendu à des tiers. Les réglages modifiés figurent dans l’adresse de la page afin de pouvoir recharger ou partager une comparaison ; à l’ouverture d’un tel lien, cette adresse parvient à notre serveur comme décrit au point 3.',
         },
         {
           title: '3. Hébergement & Journaux techniques (Art. 6(1)(f) RGPD)',
@@ -1877,6 +1889,10 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         {
           title: '6. Vos droits RGPD',
           body: 'Conformément au RGPD (Art. 15–22 et Art. 77), vous disposez d’un droit d’accès, de rectification, d’effacement, de limitation et d’un droit de réclamation auprès de votre autorité de contrôle (ex. CNIL). Contact : arvidvdbwbs@gmail.com.',
+        },
+        {
+          title: '7. Liens partenaires',
+          body: 'Les liens signalés par « Publicité » mènent à des partenaires comme Verivox ou Elli via le réseau d’affiliation Awin (AWIN AG). Aucun contenu partenaire n’est chargé sur ce site. Votre navigateur ne se connecte à Awin et au partenaire que lorsque vous cliquez sur un tel lien ; ils peuvent alors traiter votre adresse IP et déposer des cookies pour attribuer un achat. Nous pouvons percevoir une commission, sans effet sur les résultats.',
         },
       ],
     },
