@@ -7,6 +7,7 @@ import {
   formatEur,
 } from '../data/cars';
 import { Language, TRANSLATIONS } from '../i18n/translations';
+import { useTweenedNumbers } from '../motion/motion';
 
 interface ComparisonChartProps {
   cars: CarSlotConfig[];
@@ -19,7 +20,7 @@ interface ComparisonChartProps {
 
 export function ComparisonChart({
   cars,
-  results,
+  results: targetResults,
   years,
   comparisonMode,
   isDark,
@@ -32,6 +33,23 @@ export function ComparisonChart({
       : false
   );
   const t = TRANSLATIONS[lang];
+
+  // Lines glide to new costs; a new time span or car line-up draws them afresh.
+  const shapeKey = `${comparisonMode}-${years}-${cars
+    .map((c) => c.powertrain)
+    .join('-')}`;
+  const pointsPerCar = years + 1;
+  const tweened = useTweenedNumbers(
+    targetResults.flatMap((r) => r.cumulativeNetByYear),
+    shapeKey
+  );
+  const results = targetResults.map((r, i) => ({
+    ...r,
+    cumulativeNetByYear: tweened.slice(
+      i * pointsPerCar,
+      (i + 1) * pointsPerCar
+    ),
+  }));
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 768px)');
@@ -338,45 +356,48 @@ export function ComparisonChart({
         )}
 
         {/* Cost lines & year nodes */}
-        {cars.map((car, idx) => {
-          const res = results[idx];
-          if (!res) return null;
-          const meta = POWERTRAIN_META[car.powertrain];
-          const color = isDark ? meta.darkColor : meta.color;
-          const pts = res.cumulativeNetByYear
-            .map(
-              (val, yr) => `${xForYear(yr).toFixed(1)},${yForVal(val).toFixed(1)}`
-            )
-            .join(' ');
+        <g key={shapeKey} className="chart-draw">
+          {cars.map((car, idx) => {
+            const res = results[idx];
+            if (!res) return null;
+            const meta = POWERTRAIN_META[car.powertrain];
+            const color = isDark ? meta.darkColor : meta.color;
+            const pts = res.cumulativeNetByYear
+              .map(
+                (val, yr) =>
+                  `${xForYear(yr).toFixed(1)},${yForVal(val).toFixed(1)}`
+              )
+              .join(' ');
 
-          return (
-            <g key={car.slotId}>
-              <polyline
-                fill="none"
-                stroke={color}
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeDasharray={idx === 2 ? '7 4' : undefined}
-                points={pts}
-              />
-              {res.cumulativeNetByYear.map((val, yr) => {
-                const isActiveNode = activeYr === yr;
-                return (
-                  <circle
-                    key={yr}
-                    cx={xForYear(yr)}
-                    cy={yForVal(val)}
-                    r={isActiveNode ? 5.5 : 3.2}
-                    fill={isActiveNode ? color : 'var(--bg)'}
-                    stroke={isActiveNode ? 'var(--bg)' : color}
-                    strokeWidth="2"
-                  />
-                );
-              })}
-            </g>
-          );
-        })}
+            return (
+              <g key={car.slotId}>
+                <polyline
+                  fill="none"
+                  stroke={color}
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={idx === 2 ? '7 4' : undefined}
+                  points={pts}
+                />
+                {res.cumulativeNetByYear.map((val, yr) => {
+                  const isActiveNode = activeYr === yr;
+                  return (
+                    <circle
+                      key={yr}
+                      cx={xForYear(yr)}
+                      cy={yForVal(val)}
+                      r={isActiveNode ? 5.5 : 3.2}
+                      fill={isActiveNode ? color : 'var(--bg)'}
+                      stroke={isActiveNode ? 'var(--bg)' : color}
+                      strokeWidth="2"
+                    />
+                  );
+                })}
+              </g>
+            );
+          })}
+        </g>
 
         {/* Superposed, de-overlapped value badges directly on the chart lines */}
         <g pointerEvents="none">

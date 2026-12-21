@@ -5,6 +5,8 @@ interface CarSketchProps {
   bodyClass?: BodyClassId;
   accentColor?: string;
   className?: string;
+  /** Drives in, rolls and charges whenever the car changes. */
+  animated?: boolean;
 }
 
 /**
@@ -17,6 +19,7 @@ export function CarSketch({
   bodyClass = 'sedan',
   accentColor,
   className = '',
+  animated = false,
 }: CarSketchProps) {
   const accent = accentColor || 'var(--accent)';
 
@@ -428,6 +431,19 @@ export function CarSketch({
           stroke={accent}
           strokeWidth="1.6"
         />
+        {[98, 118, 138, 158, 178].map((x, i) => (
+          <rect
+            key={x}
+            x={x}
+            y="105"
+            width="16"
+            height="6"
+            rx="1"
+            fill={accent}
+            className="sketch-cell"
+            style={{ animationDelay: `${0.45 + i * 0.12}s` }}
+          />
+        ))}
         {/* Cell grid ticks */}
         <line x1="116" y1="103" x2="116" y2="113" stroke={accent} strokeWidth="1" strokeOpacity="0.7" />
         <line x1="136" y1="103" x2="136" y2="113" stroke={accent} strokeWidth="1" strokeOpacity="0.7" />
@@ -457,6 +473,7 @@ export function CarSketch({
           d="M148 83 L142 91 L147 91 L144 98 L151 89 L146 89 Z"
           fill={accent}
           fillOpacity="0.9"
+          className="sketch-bolt"
         />
       </g>
     );
@@ -466,7 +483,7 @@ export function CarSketch({
     <svg
       viewBox="0 0 296 146"
       fill="none"
-      className={className}
+      className={`${className}${animated ? ' is-animated' : ''}`}
       aria-hidden="true"
     >
       {/* Subtle architectural drafting grid baseline & tick marks */}
@@ -500,49 +517,83 @@ export function CarSketch({
         strokeDasharray="2 3"
       />
 
-      {/* Body silhouette */}
-      {renderBodyOutline()}
+      <g key={`${powertrain}-${bodyClass}`} className="sketch-car">
+        {/* Body silhouette */}
+        {renderBodyOutline()}
 
-      {/* Powertrain cutaway */}
-      {renderPowertrainCutaway()}
+        {/* Powertrain cutaway */}
+        {renderPowertrainCutaway()}
 
-      {/* Front & rear wheel arches & sketched alloy spokes */}
-      {[74, 218].map((cx) => (
-        <g key={cx}>
-          {/* Arch cutout */}
-          <path
-            d={`M${cx - 23} 118 A23 23 0 0 1 ${cx + 23} 118`}
-            stroke="currentColor"
-            strokeWidth="1.6"
-            fill="var(--bg)"
-            fillOpacity="0.65"
-          />
-          {/* Tire */}
-          <circle
-            cx={cx}
-            cy="118"
-            r="16.5"
-            stroke="currentColor"
-            strokeWidth="2.4"
-            fill="var(--surface)"
-          />
-          {/* Rim */}
-          <circle
-            cx={cx}
-            cy="118"
-            r="10"
-            stroke="currentColor"
-            strokeWidth="1.2"
-            strokeOpacity="0.72"
-            fill="none"
-          />
-          {/* Hub + 5-spoke sketch */}
-          <circle cx={cx} cy="118" r="2.6" fill="currentColor" fillOpacity="0.75" />
-          <line x1={cx} y1="108" x2={cx} y2="128" stroke="currentColor" strokeWidth="1" strokeOpacity="0.45" />
-          <line x1={cx - 9.5} y1="115" x2={cx + 9.5} y2="121" stroke="currentColor" strokeWidth="1" strokeOpacity="0.45" />
-          <line x1={cx - 6} y1="126" x2={cx + 6} y2="110" stroke="currentColor" strokeWidth="1" strokeOpacity="0.45" />
-        </g>
-      ))}
+        {/* Front & rear wheel arches & sketched alloy spokes */}
+        {[74, 218].map((cx) => (
+          <g key={cx}>
+            {/* Arch cutout */}
+            <path
+              d={`M${cx - 23} 118 A23 23 0 0 1 ${cx + 23} 118`}
+              stroke="currentColor"
+              strokeWidth="1.6"
+              fill="var(--bg)"
+              fillOpacity="0.65"
+            />
+            {/* Tire */}
+            <circle
+              cx={cx}
+              cy="118"
+              r="16.5"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              fill="var(--surface)"
+            />
+            {/* Rim */}
+            <circle
+              cx={cx}
+              cy="118"
+              r="10"
+              stroke="currentColor"
+              strokeWidth="1.2"
+              strokeOpacity="0.72"
+              fill="none"
+            />
+            <g className="sketch-wheel">
+              {/* Hub + 5-spoke sketch */}
+              <circle
+                cx={cx}
+                cy="118"
+                r="2.6"
+                fill="currentColor"
+                fillOpacity="0.75"
+              />
+              <line
+                x1={cx}
+                y1="108"
+                x2={cx}
+                y2="128"
+                stroke="currentColor"
+                strokeWidth="1"
+                strokeOpacity="0.45"
+              />
+              <line
+                x1={cx - 9.5}
+                y1="115"
+                x2={cx + 9.5}
+                y2="121"
+                stroke="currentColor"
+                strokeWidth="1"
+                strokeOpacity="0.45"
+              />
+              <line
+                x1={cx - 6}
+                y1="126"
+                x2={cx + 6}
+                y2="110"
+                stroke="currentColor"
+                strokeWidth="1"
+                strokeOpacity="0.45"
+              />
+            </g>
+          </g>
+        ))}
+      </g>
     </svg>
   );
 }
